@@ -144,28 +144,37 @@ function activeText(r) {
   const days = r.days.length === 7 ? 'every day' : r.days.length === 5 && r.days.every(d => d < 5) ? 'Mon–Fri' : r.days.map(d => DAYS[d]).join(', ');
   return `${days} · ${r.start ? `${r.start}–${r.end}` : 'all day'}`;
 }
-/* the built-in alerts (rule.key from the server) as plain switches; the loitering / left-outside minutes as one box */
+/* the built-in alerts (rule.key from the server) as plain switches; a time box (seconds or minutes) where one applies.
+   29 Nov 2026 (the user): Unattended object = an object near the wall OR a new object in a landing zone, one time for
+   both, people around it or not; loitering = a person near the wall; climbing = a person on the perimeter line. */
 const MAIN = [
   { key: 'throw', also: ['landed'], title: 'Person throws something over the wall',
-    help: 'A throw over the wall, with a person seen near the wall just before or after it. If the object lands in a landing zone, the same alert says where.' },
-  { key: 'unattended', title: 'Unattended object',
-    help: 'A new object (bag, packet…) lies in a landing zone for 30 seconds with nobody next to it.' },
-  { key: 'loiter', title: 'Person loitering outside the wall', minutes: true,
-    help: 'A person stays outside the wall (beyond the perimeter line) for longer than the minutes you set.' },
+    help: 'An object thrown over the wall (in or out) while a person was in the near-wall region in the minute before. If it lands in a landing zone, the same alert says where.' },
+  { key: 'unattended', also: ['unattended_near'], time: 'unattended_near', title: 'Unattended object',
+    help: 'An object stays in the near-wall region or a landing zone for longer than the time you set — whether people are around it or not.' },
+  { key: 'loiter', time: 'loiter', title: 'Person loitering near the wall',
+    help: 'A person stays in the near-wall region for longer than the time you set.' },
   { key: 'climb', title: 'Person climbing over the wall',
-    help: 'A person crosses the perimeter line from outside to inside, or is seen in a no-go area (e.g. on top of the wall).' },
+    help: 'A person is seen on the perimeter line (the wall top), or crosses it — at once.' },
 ];
 const MINOR = [
-  { key: 'left_outside', title: 'Object left outside the wall', minutes: true, help: 'An object (bag, vehicle…) stays outside the wall for longer than the minutes you set.' },
   { key: 'offline', title: 'Camera offline', help: 'A camera sends no video for 5 minutes.' },
 ];
+function timeBox(m, edit) {
+  const r = S.rules.find(x => x.key === m.time);
+  if (!r) return '';
+  const secs = Math.round(r.minutes * 60), inSec = secs < 60 || secs % 60 !== 0;
+  const dis = edit ? '' : 'disabled';
+  return `<label class="as-min">after <input type="number" min="1" max="${inSec ? 3600 : 1440}" value="${inSec ? secs : secs / 60}" data-mkey="${m.key}" ${dis}>
+      <select data-mkey="${m.key}" data-unit ${dis}><option value="s"${inSec ? ' selected' : ''}>sec</option><option value="m"${inSec ? '' : ' selected'}>min</option></select></label>`;
+}
 function settingRow(m, edit) {
   const r = S.rules.find(x => x.key === m.key);
   if (!r) return '';
   return `<div class="as-item${r.enabled ? '' : ' off'}" data-key="${m.key}">
       <label class="as-switch"><input type="checkbox" data-skey="${m.key}" ${r.enabled ? 'checked' : ''} ${edit ? '' : 'disabled'}><span class="as-track"></span></label>
       <div class="as-text"><div class="as-title">${escapeHtml(m.title)}</div><div class="as-help">${escapeHtml(m.help)}</div></div>
-      ${m.minutes ? `<label class="as-min">after <input type="number" min="1" max="1440" value="${r.minutes}" data-mkey="${m.key}" ${edit ? '' : 'disabled'}> min</label>` : ''}
+      ${m.time ? timeBox(m, edit) : ''}
       <div class="as-last">${r.last_alert ? `last: ${fmtTs(r.last_alert)}` : 'no alert yet'}</div>
     </div>`;
 }
@@ -180,7 +189,8 @@ async function setRule(key, patch) {
   const rules = S.rules.filter(x => x.key === key || (m.also || []).includes(x.key));
   try {
     for (const r of rules) await apiPut(`/api/alert-rules/${r.id}`, { ...r, ...patch });
-    toast(patch.minutes ? `${m.title}: after ${patch.minutes} min` : `${m.title}: ${patch.enabled ? 'on' : 'off'}`);
+    const secs = Math.round((patch.minutes || 0) * 60);
+    toast(patch.minutes ? `${m.title}: after ${secs % 60 ? `${secs} s` : `${secs / 60} min`}` : `${m.title}: ${patch.enabled ? 'on' : 'off'}`);
   } catch (e) { toast(e.message); }
   loadRules();
 }
@@ -360,7 +370,12 @@ onReady(() => {
   $('tab-rules').addEventListener('change', (e) => {
     const t = e.target.closest('[data-skey]'); if (t) return setRule(t.dataset.skey, { enabled: t.checked });
     const n = e.target.closest('[data-mkey]');
-    if (n) { const v = Math.round(Number(n.value)); if (v >= 1 && v <= 1440) setRule(n.dataset.mkey, { minutes: v }); else { toast('Minutes: 1 to 1440'); loadRules(); } }
+    if (n) {                                              // the time box: a number + sec / min → minutes (5 s … 1440 min)
+      const box = n.closest('.as-min'), v = Number(box.querySelector('input').value), unit = box.querySelector('select').value;
+      const secs = Math.round(unit === 's' ? v : v * 60);
+      if (secs >= 5 && secs <= 1440 * 60) setRule(n.dataset.mkey, { minutes: secs / 60 });
+      else { toast('Time: 5 seconds to 1440 minutes'); loadRules(); }
+    }
   });
   // speaker
   $('spk-enabled').addEventListener('change', (e) => speakerSave({ enabled: e.target.checked }));

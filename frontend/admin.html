@@ -13,30 +13,30 @@
     .admin-section { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px;
       box-shadow: var(--shadow); min-width: 0; }
     .admin-section.wide { grid-column: 1 / -1; }
-    .section-title { font-size: 18px; font-weight: 600; margin-bottom: 14px; color: var(--text); }
+    .section-title { font-size: 20.5px; font-weight: 600; margin-bottom: 14px; color: var(--text); }
     .settings-card { display: flex; flex-direction: column; gap: 14px; }
     .setting-row { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 6px 16px; align-items: center; }
-    .setting-label { font-size: 14.5px; font-weight: 600; color: var(--text-muted); }
-    .setting-hint { font-size: 13px; color: var(--text-dim); margin-top: 2px; overflow-wrap: anywhere; }
+    .setting-label { font-size: 16.5px; font-weight: 600; color: var(--text-muted); }
+    .setting-hint { font-size: 15px; color: var(--text-dim); margin-top: 2px; overflow-wrap: anywhere; }
     .setting-input { height: 42px; padding: 0 12px; border: 1px solid var(--border-bright); border-radius: 8px; background: var(--surface);
-      color: var(--text); font: inherit; font-size: 15px; width: 100%; }
+      color: var(--text); font: inherit; font-size: 17px; width: 100%; }
     .setting-input:focus { outline: 2px solid var(--primary-bg); border-color: var(--primary); }
     .save-bar { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; justify-content: flex-end; gap: 12px;
       background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; box-shadow: var(--shadow-lg); }
     .btn-save { height: 46px; padding: 0 18px; border-radius: 8px; border: 1px solid var(--primary); background: var(--primary); color: #fff;
-      font-weight: 600; font-size: 16px; cursor: pointer; }
+      font-weight: 600; font-size: 18.5px; cursor: pointer; }
     .btn-save:disabled { opacity: 0.5; cursor: default; }
-    .save-msg { font-size: 14px; font-weight: 500; color: var(--text-muted); }
+    .save-msg { font-size: 16px; font-weight: 500; color: var(--text-muted); }
     .save-msg.ok { color: var(--green-ink); } .save-msg.warn { color: var(--amber-ink); } .save-msg.err { color: var(--red-ink); }
     .btn-logout, .btn-danger { height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--red); background: var(--surface);
       color: var(--red-ink); font-weight: 600; cursor: pointer; }
     .btn-danger { background: var(--red); color: #fff; }
     .danger-zone { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
       border: 1px solid var(--red); background: var(--red-bg); border-radius: 10px; padding: 14px 16px; }
-    .danger-info h3 { font-size: 16px; font-weight: 600; color: var(--red-ink); margin-bottom: 4px; }
-    .danger-info p { font-size: 14px; color: var(--text-muted); }
-    .admin-section table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
-    .admin-section th { text-align: left; font-weight: 700; font-size: 13.5px; color: var(--text-muted); background: var(--surface-2);
+    .danger-info h3 { font-size: 18.5px; font-weight: 600; color: var(--red-ink); margin-bottom: 4px; }
+    .danger-info p { font-size: 16px; color: var(--text-muted); }
+    .admin-section table { width: 100%; border-collapse: collapse; font-size: 16.5px; }
+    .admin-section th { text-align: left; font-weight: 700; font-size: 15.5px; color: var(--text-muted); background: var(--surface-2);
       padding: 10px 12px; border-bottom: 1px solid var(--border-bright); }
     .admin-section td { padding: 10px 12px; border-bottom: 1px solid var(--border); }
     .admin-section select, .admin-section .db-select { height: 40px; border: 1px solid var(--border-bright); border-radius: 8px;
@@ -46,10 +46,10 @@
     .modal-overlay.open { display: grid; }
     .modal-box { width: 100%; max-width: 440px; background: var(--surface); border-radius: 14px; box-shadow: var(--shadow-lg); padding: 20px;
       display: flex; flex-direction: column; gap: 12px; text-align: center; }
-    .modal-icon { font-size: 34px; } .modal-title { font-size: 18px; font-weight: 700; } .modal-body { color: var(--text-muted); font-size: 14.5px; }
-    .modal-code { font-size: 28px; font-weight: 700; letter-spacing: 6px; color: var(--red-ink); font-variant-numeric: tabular-nums; }
+    .modal-icon { font-size: 39px; } .modal-title { font-size: 20.5px; font-weight: 700; } .modal-body { color: var(--text-muted); font-size: 16.5px; }
+    .modal-code { font-size: 32px; font-weight: 700; letter-spacing: 6px; color: var(--red-ink); font-variant-numeric: tabular-nums; }
     .modal-input { height: 44px; border: 1px solid var(--border-bright); border-radius: 8px; background: var(--surface); color: var(--text);
-      text-align: center; font-size: 20px; letter-spacing: 6px; }
+      text-align: center; font-size: 23px; letter-spacing: 6px; }
     .modal-actions { display: flex; gap: 8px; justify-content: center; }
     .btn-modal-cancel, .btn-modal-confirm { height: 42px; padding: 0 16px; border-radius: 8px; font-weight: 600; cursor: pointer;
       border: 1px solid var(--border); background: var(--surface); color: var(--text); }
@@ -93,14 +93,14 @@
           <div class="setting-row">
             <div>
               <div class="setting-label">Visit gap</div>
-              <div class="setting-hint">TRINETRA_SESSION_GAP_MINUTES · minutes · Visits page: a class seen again after this starts a new visit</div>
+              <div class="setting-hint">TRINETRA_SESSION_GAP_MINUTES · minutes · a class seen again after this starts a new visit (sessions)</div>
             </div>
             <input class="setting-input" type="number" id="TRINETRA_SESSION_GAP_MINUTES" min="1" max="60">
           </div>
           <div class="setting-row">
             <div>
               <div class="setting-label">Visit auto-close</div>
-              <div class="setting-hint">TRINETRA_SESSION_AUTO_CLOSE_MINUTES · minutes · Visits page: a visit not seen for this long is closed</div>
+              <div class="setting-hint">TRINETRA_SESSION_AUTO_CLOSE_MINUTES · minutes · a visit (session) not seen for this long is closed</div>
             </div>
             <input class="setting-input" type="number" id="TRINETRA_SESSION_AUTO_CLOSE_MINUTES" min="1" max="60">
           </div>
@@ -203,11 +203,10 @@
               <div class="setting-label" style="display:flex; align-items:center; gap:12px;">
                 Table:
                 <select id="db-table-select" class="setting-input"
-                  style="width: auto; padding: 4px 8px; font-size: 13px;" onchange="loadDatabase()">
+                  style="width: auto; padding: 4px 8px; font-size: 15px;" onchange="loadDatabase()">
                   <option value="detections">detections</option>
                   <option value="sessions">sessions</option>
                   <option value="alerts">alerts</option>
-                  <option value="whitelist">whitelist</option>
                 </select>
               </div>
               <div class="setting-hint" id="db-total">Loading records...</div>
@@ -217,7 +216,7 @@
           </div>
           <div style="max-height: 300px; overflow-y: auto;">
             <table
-              style="width: 100%; text-align: left; border-collapse: collapse; font-size: 13px; white-space: nowrap;">
+              style="width: 100%; text-align: left; border-collapse: collapse; font-size: 15px; white-space: nowrap;">
               <thead style="position: sticky; top: 0; background: var(--surface); z-index: 10;" id="db-thead">
                 <!-- headers injected dynamically -->
               </thead>
@@ -238,10 +237,10 @@
         <div class="danger-zone">
           <div class="danger-info">
             <h3>Reset Entire Database &amp; Images</h3>
-            <p>Permanently deletes <strong style="color:var(--text)">all detections, sessions, alerts, whitelist
-                entries</strong> and <strong style="color:var(--text)">all archived images</strong>. The server keeps
+            <p>Permanently deletes <strong style="color:var(--text)">all detections, sessions,
+                alerts</strong> and <strong style="color:var(--text)">all archived images</strong>. The server keeps
               running — just like doing <code
-                style="font-family:var(--mono);font-size:12px;color:var(--cyan)">rm -rf data/</code> but without a
+                style="font-family:var(--mono);font-size:14px;color:var(--cyan)">rm -rf data/</code> but without a
               restart. <strong style="color:var(--red)">Cannot be undone.</strong></p>
           </div>
           <button class="btn-danger" id="reset-btn" onclick="openResetModal()">🗑️ Reset Everything</button>

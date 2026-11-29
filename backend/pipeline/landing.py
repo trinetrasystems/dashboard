@@ -17,8 +17,9 @@ threshold) → more than scene_change_frac of the zones hot = a scene change (li
   NEW OBJECT within landing_window_s after a throw of this camera in the direction of its zone's side ("in" → an
   inside zone, "out" → an outside zone) AND that throw had a person near the wall → "landed": added to the throw's
   alert (alert rule *landed). A throw with no person (28 Nov 2026: no alert) → the object is an ordinary new one.
-  NEW OBJECT still there after unattended_s, nobody within owner_px of it for owner_s, not from a throw →
-  "unattended" (alert rule *unattended, Critical).
+  NEW OBJECT still there after unattended_s, not from a throw → "unattended" (alert rule *unattended, Critical) —
+  people around it or not (the user, 29 Nov 2026). unattended_s comes from the dashboard's Alert settings
+  ("Unattended object … after N s / min"): ds/landing/alert_times.json, read again whenever it changes.
 No detection for pause_after_switch_s after a day / night switch (the bank changes; spec §7.6).
 Alerts go to the dashboard's incoming/ like any camera image (<camera>_landed-object_… / <camera>_left-object_…jpg + the
 frame description FIRST). Kept: ds/landing/events.jsonl, the review picture and the spot's tiles (for False alarm)
@@ -43,7 +44,7 @@ import bank as BK
 import zones as Z
 
 DEFAULTS = {"check_interval_s": 1.0, "scene_change_frac": 0.35, "person_ioa_suppress": 0.3, "match_px": 80,
-            "confirm_checks": 3, "unattended_s": 30, "clear_s": 10, "owner_px": 250, "owner_s": 10,
+            "confirm_checks": 3, "unattended_s": 60, "clear_s": 10, "owner_px": 250, "owner_s": 0,
             "landing_window_s": 10, "pause_after_switch_s": 60, "max_candidates": 20, "max_alerts_per_day": 300}
 SHM = os.environ.get("PERIMETER_SHM", "/dev/shm")
 IN_DIR = f"{SHM}/perimeter_landing"
@@ -122,7 +123,8 @@ class Candidates:
                 cd["confirmed"] = True
                 ev.append({"type": "new", **self._pub(cd, t)})
             if cd["confirmed"] and not cd["unattended"] and not cd["linked"] and t - cd["first_seen"] >= c["unattended_s"] \
-                    and t - cd["owner_last"] >= c["owner_s"] and t - cd["last_seen"] <= 1.5 * c["check_interval_s"] + 0.5:
+                    and (not c["owner_s"] or t - cd["owner_last"] >= c["owner_s"]) \
+                    and t - cd["last_seen"] <= 1.5 * c["check_interval_s"] + 0.5:
                 cd["unattended"] = True
                 ev.append({"type": "unattended", **self._pub(cd, t)})
             keep.append(cd)
@@ -346,6 +348,7 @@ class Worker:
                 self.start_size[f] = 0
         self.events_by_image = {}
         self.zones_mtime = None
+        self.times_mtime = None
         self.seen = {}
         self.day, self.n_day = None, collections.Counter()
         self.stop = False
@@ -482,6 +485,21 @@ class Worker:
                     self.events_by_image[ev["image_name"]] = ev
         except (OSError, ValueError):
             pass
+
+    def reload_times(self):
+        """the Alert settings' time for "Unattended object" (written by the dashboard): unattended_s"""
+        f = os.path.join(self.landing_dir, "alert_times.json")
+        try:
+            m = os.stat(f).st_mtime
+            if m == self.times_mtime:
+                return
+            v = float(json.load(open(f)).get("unattended_s"))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return
+        self.times_mtime = m
+        if 5 <= v <= 86400 and v != self.c["unattended_s"]:
+            log(f"unattended object after {v:.0f} s (Alert settings)")
+            self.c["unattended_s"] = v
 
     def reload_zones(self):
         try:
@@ -631,6 +649,7 @@ class Worker:
         np = self.np
         log(f"watching {', '.join(self.cams)} (one check per camera about every {self.c['check_interval_s']:g} s)")
         self.reload_zones()
+        self.reload_times()
         self.backbone()
         last_state = last_files = 0.0
         while not self.stop:
@@ -669,6 +688,7 @@ class Worker:
             if now - last_files >= 1.0:
                 last_files = now
                 self.reload_zones()
+                self.reload_times()
                 self.follow_throws()
                 self.follow_feedback()
                 self.prune()
@@ -721,11 +741,11 @@ def _selftest():
     for t in range(0, 40):
         ev += c.update(float(t), [spot(500, 800)], [(470, 700, 60, 130)])
     assert not ev and not c.items, ev
-    c = Candidates()                                               # left by someone who stays next to it: new, never unattended
-    ev = []
-    for t in range(0, 60):
+    c = Candidates()                                               # someone stays next to it: unattended all the same
+    ev = []                                                        # (the user, 29 Nov 2026), after the default 60 s
+    for t in range(0, 70):
         ev += c.update(float(t), [spot(500, 800)], [(700, 650, 50, 150)])
-    assert [e["type"] for e in ev] == ["new"], ev
+    assert [e["type"] for e in ev] == ["new", "unattended"] and ev[1]["t"] == 60.0, ev
     c = Candidates()                                               # flicker for 2 checks: nothing
     assert not c.update(0.0, [spot(500, 800)], []) and not c.update(1.0, [spot(500, 800)], []) and not c.update(2.0, [], [])
     assert not any(c.update(float(t), [], []) for t in range(3, 15)) and not c.items
@@ -739,10 +759,10 @@ def _selftest():
     assert [e["type"] for e in ev] == ["new"], ev
     c = Candidates()                                               # paused (day / night switch): nothing starts
     assert not any(c.update(float(t), [spot(500, 800)], [], paused=True) for t in range(10)) and not c.items
-    c = Candidates()                                               # removed after 40 s: new, unattended, gone
+    c = Candidates()                                               # removed after 70 s: new, unattended, gone
     ev = []
-    for t in range(0, 60):
-        ev += c.update(float(t), [spot(500, 800)] if t < 40 else [], [])
+    for t in range(0, 90):
+        ev += c.update(float(t), [spot(500, 800)] if t < 70 else [], [])
     assert [e["type"] for e in ev] == ["new", "unattended", "gone"], ev
     th = [(100.0, "in", {"dir": "in"}), (130.0, "out", {"dir": "out"})]
     assert throw_match(th, 105.0, "inside", 10)[1] == "in" and throw_match(th, 135.0, "inside", 10) is None

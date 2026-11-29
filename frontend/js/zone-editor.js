@@ -13,20 +13,19 @@
 function ZoneEditor(root, opts) {
   const COL = { line: '#f59e0b', alert: '#ef4444', watch: '#3b82f6', ignore: '#8a8f99', draft: '#14b8a6',
                 near: '#a855f7', band: '#facc15', landing: '#84cc16' };
-  const KIND = { alert: 'No-go area', watch: 'Watch region', ignore: 'No-detection region', near: 'Near-wall region',
+  const KIND = { alert: 'Old no-go area (no longer used)', watch: 'Watch region', ignore: 'No-detection region', near: 'Near-wall region',
                  band: 'Throw band', landing: 'Landing zone' };
-  const SHORT = { alert: 'no-go area', watch: 'watch', ignore: 'no detection', near: 'near wall', band: 'throw band', landing: 'landing zone' };
-  const TEAM_KINDS = ['near', 'band', 'landing'], REGION_TOOLS = ['alert', 'watch', 'ignore', ...TEAM_KINDS];
+  const SHORT = { alert: 'old no-go area — not used, removed on save', watch: 'watch', ignore: 'no detection', near: 'near wall', band: 'throw band', landing: 'landing zone' };
+  const TEAM_KINDS = ['near', 'band', 'landing'], REGION_TOOLS = ['watch', 'ignore', ...TEAM_KINDS];   // (no-go areas: gone 29 Nov 2026)
   const team = !!opts.team;
   const HELP = {    // what to click, and WHY it is drawn (which alert needs it)
-    null: 'Draw in the numbered order: 1 and 2 are needed for every camera, 3 and 4 for throws and left objects. Pick a tool, then click on the picture.',
-    line: '<b>1 · Perimeter line</b> — WHY: it is the wall. Crossing it from outside = <b>Climbing over the wall</b>; staying beyond it = <b>Loitering outside</b>; throws over it are told “in” or “out”. Click along the wall top point by point; <b>double-click</b> or <b>Enter</b> to finish.',
-    outside: '<b>2 · Outside side</b> — WHY: tells which side of the line is outside (loitering, thrown in / out). Click once anywhere outside the wall.',
-    band: '<b>3 · Throw band</b> — WHY: needed for <b>Person throws something over the wall</b>. A thin strip along the wall top, a little above and below it — the perimeter line must run through it. Every frame is checked here for a small fast object crossing the line, thrown in or out. Keep it tight: trees, the road and lights must stay out.',
-    landing: '<b>4 · Landing zone</b> — WHY: needed for <b>Unattended object</b>, and to say where a thrown object landed. The ground where something thrown would land — one inside the wall, and one outside if the camera sees it (up to 4). Its side is found from the perimeter line: a throw in is confirmed inside, a throw out outside. Then collect normal frames (Pipeline tab → Landing detection). Leave out moving things (trees, a busy path).',
-    alert: '<b>5 · No-go area</b> — WHY: anyone in it = <b>Climbing over the wall</b> at once. Draw it over the <b>wall top</b> (up to about a person\'s height above it) so someone standing or sitting on the wall alerts, or over any place where nobody may be. Click its corners, close it (first point or double-click), name it.',
-    near: '<b>6 · Near wall</b> (optional) — WHY: where a thrower stands. A throw alerts only with a person near the wall; without this region, anyone close to the perimeter line counts. Draw it when people often walk close to the wall without being a risk (then only this area counts). Click its corners, close it, name it.',
-    ignore: '<b>No-detection region</b> (only if needed) — WHY: stops false alerts from a place you do not watch: a road, a neighbour\'s plot, a moving tree. Nothing there ever alerts — no person or object, no crossing, no throw, no landing / left object. Click its corners, close it, name it.',
+    null: 'Draw in the numbered order: 1–3 are needed for every camera, 4 for throws, 5 for objects left on the ground. Pick a tool, then click on the picture.',
+    line: '<b>1 · Perimeter line</b> — WHY: it is the wall. A person <b>on</b> this line = <b>Person climbing over the wall</b>, at once; throws over it are told “in” or “out”. Click along the wall top point by point; <b>double-click</b> or <b>Enter</b> to finish.',
+    outside: '<b>2 · Outside side</b> — WHY: tells which side of the line is outside (thrown in / thrown out, which landing zone a throw lands in). Click once anywhere outside the wall.',
+    near: '<b>3 · Near wall</b> — WHY: the area along the wall that is watched. A person here longer than the set time = <b>Person loitering near the wall</b>; an object here longer than the set time = <b>Unattended object</b>; a person here in the minute before a throw = the thrower (<b>Person throws something over the wall</b>). Draw it along the wall, on the side(s) you watch. Click its corners, close it (first point or double-click), name it.',
+    band: '<b>4 · Throw band</b> — WHY: needed for <b>Person throws something over the wall</b>. A thin strip along the wall top, a little above and below it — the perimeter line must run through it. Every frame is checked here for a small fast object crossing the line, thrown in or out. Keep it tight: trees, the road and lights must stay out.',
+    landing: '<b>5 · Landing zone</b> — WHY: the ground where something thrown or left would lie — the landing memory finds ANY new thing there (also what the detector has no name for: a packet, a bottle). A new object longer than the set time = <b>Unattended object</b>; right after a throw = where it landed. Up to 4, inside and / or outside (the side is found from the line). Then collect normal frames (Pipeline tab → Landing detection). Leave out moving things (trees, a busy path).',
+    ignore: '<b>No-detection region</b> (only if needed) — WHY: stops false alerts from a place you do not watch: a road, a neighbour\'s plot, a moving tree. Nothing there ever alerts — no person or object, no person on the line, no throw, no landing / left object. Click its corners, close it, name it.',
     watch: '<b>Watch region</b> (rarely needed) — WHY: a special place for a custom rule (Alerts → Alert settings → Custom rules, Trinetra team), e.g. “a vehicle at the gate for 30 min”. On its own it does nothing. Click its corners, close it, name it.',
   };
   const S = { cam: null, zone: null, draft: null, tool: null, hist: [], dirty: false, hover: null };
@@ -40,10 +39,9 @@ function ZoneEditor(root, opts) {
       <div class="seg zone-tools" data-ze="tools">
         <button data-tool="line" title="Needed: the wall">1 · Perimeter line</button>
         <button data-tool="outside" title="Needed: which side is outside">2 · Outside side</button>
-        ${team ? `<button data-tool="band" title="For throw alerts">3 · Throw band</button>
-        <button data-tool="landing" title="For unattended objects and where a throw landed">4 · Landing zone</button>` : ''}
-        <button data-tool="alert" title="Anyone here = Climbing over the wall, at once">${team ? '5 · ' : ''}No-go area</button>
-        ${team ? `<button data-tool="near" title="Optional: where a thrower stands">6 · Near wall</button>` : ''}
+        ${team ? `<button data-tool="near" title="Loitering, unattended objects, the thrower">3 · Near wall</button>
+        <button data-tool="band" title="For throw alerts">4 · Throw band</button>
+        <button data-tool="landing" title="For unattended objects and where a throw landed">5 · Landing zone</button>` : ''}
       </div>
       <div class="seg zone-tools zone-more" data-ze="tools2" title="Only if needed">
         <button data-tool="ignore" title="Only if needed: nothing there ever alerts">No-detection</button>
@@ -67,11 +65,10 @@ function ZoneEditor(root, opts) {
         <div class="zone-list" data-ze="list"></div>
         <b>Why each one is drawn</b>
         <div class="legend">
-          <div><span class="sw" style="background:${COL.line}"></span><b>1–2 Line + outside</b> → Climbing over the wall (crossing), Loitering outside, throws in / out</div>
-          <div><span class="sw" style="background:${COL.band}"></span><b>3 Throw band</b> → Person throws something over the wall</div>
-          <div><span class="sw" style="background:${COL.landing}"></span><b>4 Landing zone</b> → Unattended object; where a throw landed</div>
-          <div><span class="sw" style="background:${COL.alert}"></span><b>5 No-go area</b> (wall top) → Climbing over the wall, at once</div>
-          <div><span class="sw" style="background:${COL.near}"></span><b>6 Near wall</b> (optional) → where a thrower may stand</div>
+          <div><span class="sw" style="background:${COL.line}"></span><b>1–2 Line + outside</b> → a person on the line = Climbing over the wall; throws in / out</div>
+          <div><span class="sw" style="background:${COL.near}"></span><b>3 Near wall</b> → Loitering, Unattended object, the thrower</div>
+          <div><span class="sw" style="background:${COL.band}"></span><b>4 Throw band</b> → Person throws something over the wall</div>
+          <div><span class="sw" style="background:${COL.landing}"></span><b>5 Landing zone</b> → Unattended object; where a throw landed</div>
           <div><span class="sw" style="background:${COL.ignore}"></span><b>No-detection</b> (if needed) → nothing there alerts</div>
           <div><span class="sw" style="background:${COL.watch}"></span><b>Watch</b> (rarely) → only for a custom rule</div>
           <div>Inside the wall with no region: people are not reported (they belong there).</div>
@@ -123,9 +120,9 @@ function ZoneEditor(root, opts) {
     const names = regions().filter(r => !['ignore', 'band', 'landing'].includes(r.kind) && inPoly(p, r.points));
     const o = isOutside(p, z);
     const parts = [];
-    if (names.some(r => r.kind === 'alert')) parts.push('NO-GO AREA → Climbing over the wall');
-    names.filter(r => r.kind === 'watch' || r.kind === 'near').forEach(r => parts.push(`in ${r.kind === 'near' ? 'near-wall' : 'watch'} region “${r.name}”`));
-    if (o === true) parts.push('OUTSIDE the wall → loitering after the minutes set');
+    names.filter(r => r.kind === 'near').forEach(r => parts.push(`NEAR WALL “${r.name}” → loitering / unattended object after the time set`));
+    names.filter(r => r.kind === 'watch').forEach(r => parts.push(`in watch region “${r.name}” (custom rules only)`));
+    if (o === true) parts.push('outside the wall');
     regions().filter(r => (r.kind === 'band' || r.kind === 'landing') && inPoly(p, r.points))
       .forEach(r => parts.push(r.kind === 'band' ? `throw band “${r.name}” (thrown objects)` : `landing zone “${r.name}” (new objects)`));
     if (!parts.length) return o === null && !regions().length ? 'draw the perimeter line, its outside side and the regions' : 'inside → not reported';
@@ -153,7 +150,7 @@ function ZoneEditor(root, opts) {
     };
     const dots = (pts, col) => pts.forEach(p => { const [x, y] = P(p); ctx.beginPath(); ctx.arc(x, y, 4.5 * r, 0, 7); ctx.fillStyle = col; ctx.fill();
                                                    ctx.lineWidth = 1.5 * r; ctx.strokeStyle = '#000'; ctx.stroke(); });
-    const label = (text, p, col) => { const [x, y] = P(p); ctx.font = `600 ${12.5 * r}px "Open Sans", sans-serif`;
+    const label = (text, p, col) => { const [x, y] = P(p); ctx.font = `600 ${14.5 * r}px "Open Sans", sans-serif`;
       const w = ctx.measureText(text).width + 10 * r; ctx.fillStyle = 'rgba(0,0,0,.65)'; ctx.fillRect(x - w / 2, y - 10 * r, w, 20 * r);
       ctx.fillStyle = col; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y); };
     const fill = { alert: 'rgba(239,68,68,.28)', watch: 'rgba(59,130,246,.25)', ignore: 'rgba(138,143,153,.35)',

@@ -32,13 +32,10 @@ SESSION_COOKIE = "trn_session"
 PERMISSIONS = [
     ("live", "See alerts", "The Live page and the Alerts list (with the pictures)"),
     ("manage_alerts", "Acknowledge alerts", "Mark alerts as seen (acknowledged)"),
-    ("alert_rules", "Change alert settings", "Switch alerts on / off, the minutes, and the Bluetooth speaker"),
+    ("alert_rules", "Change alert settings", "Switch alerts on / off, their times, and the Bluetooth speaker"),
     ("logs", "Logs & Charts", "Detection history and charts (with the pictures)"),
     ("export", "Download logs", "Download the detection log as CSV (Logs & Charts page)"),
-    ("visits", "Visits", "Every visit and its timeline (with the pictures)"),
-    ("whitelist", "See whitelist", "The Whitelist page (read only)"),
-    ("manage_whitelist", "Change whitelist", "Add and remove whitelisted classes (their alerts are silenced)"),
-]
+]   # (29 Nov 2026: the Visits and Whitelist pages were removed — their permissions with them)
 PERMISSION_KEYS = [k for k, _, _ in PERMISSIONS]
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
 RESERVED_IDS = {"admin", "support", "trinetra", "root", "system"}
@@ -46,8 +43,8 @@ RESERVED_IDS = {"admin", "support", "trinetra", "root", "system"}
 # Every page and what it needs (None = public). Pages not listed are refused.
 PAGE_NEED = {
     "/login.html": None,
-    "/": ("live",), "/index.html": ("live",), "/whitelist.html": ("whitelist",),   # (29 Nov 2026: Logs & Charts, Visits,
-    "/logs.html": ("logs",), "/visits.html": ("visits",),                           #  Whitelist back for admins + users)
+    "/": ("live",), "/index.html": ("live",),
+    "/logs.html": ("logs",),                        # (29 Nov 2026: for admins + users; Visits, Whitelist pages removed)
     "/users.html": "admin", "/alerts.html": ("live",),
     "/admins.html": "support", "/activity.html": "support", "/admin.html": "support", "/deepstream.html": "support",
     "/recordings.html": "support",
@@ -57,7 +54,7 @@ PAGE_LABELS = {"/alerts.html": "Alerts", "/": "Live", "/index.html": "Live", "/w
                "/activity.html": "Activity Logs", "/admin.html": "Settings",
                "/deepstream.html": "DeepStream", "/recordings.html": "Recordings"}
 # where a signed-in person lands: the first page they may open
-PAGE_ORDER = ["/index.html", "/alerts.html", "/logs.html", "/visits.html", "/whitelist.html", "/users.html", "/admin.html"]
+PAGE_ORDER = ["/index.html", "/alerts.html", "/logs.html", "/users.html", "/admin.html"]
 
 
 def _now() -> str:
@@ -260,7 +257,7 @@ class Access:
         if path in ("/api/login", "/api/logout", "/api/me"):
             return None
         if path.startswith("/images/"):
-            return ("live", "logs", "visits")
+            return ("live", "logs")
         if path == "/ws":
             return ("live",)
         if not path.startswith("/api/"):
@@ -277,15 +274,16 @@ class Access:
             return ("export",)
         if path in ("/api/detections", "/api/detections/summary"):
             return ("logs",) if method == "GET" else "support"
-        if path.startswith("/api/visits"):
-            return ("visits",) if method == "GET" else "support"
         if path in ("/api/sessions/active", "/api/alerts/recent", "/api/alerts", "/api/alerts/live", "/api/home") \
                 or re.fullmatch(r"/api/cameras/[A-Za-z0-9-]{1,40}/picture", path):
             return ("live",)
         if path == "/api/alerts/ack-all" and method == "POST":
             return ("manage_alerts",)
         if path == "/api/alert-rules" or path.startswith("/api/alert-rules/"):
-            return ("live", "alert_rules") if method == "GET" else ("alert_rules",)
+            if method == "GET":
+                return ("live", "alert_rules")
+            # new / deleted rules: the Trinetra team only; a change: the built-in alerts' on / off + time (app.py)
+            return ("alert_rules",) if method == "PUT" else "support"
         if path == "/api/regions" or path.startswith("/api/regions/"):
             return ("alert_rules",)
         if path == "/api/speaker" or path.startswith("/api/speaker/"):
@@ -294,12 +292,10 @@ class Access:
             return "admin"                                 # the client's admins + the Trinetra team (it teaches the detection)
         if re.fullmatch(r"/api/alerts/\d+/ack", path) and method == "POST":
             return ("manage_alerts",)
-        if path.startswith("/api/whitelist"):
-            return ("whitelist", "manage_whitelist") if method == "GET" else ("manage_whitelist",)
-        if path == "/api/badges":                          # the class list: filters on Logs, Visits and Whitelist
-            return ("logs", "visits", "whitelist") if method == "GET" else "support"
+        if path == "/api/badges":                          # the class list: the Logs & Charts filters
+            return ("logs",) if method == "GET" else "support"
         if path.startswith(("/api/badges/", "/api/sessions/")):
-            return ("logs", "visits") if method == "GET" else "support"
+            return ("logs",) if method == "GET" else "support"
         return "support"
 
     @staticmethod
@@ -374,7 +370,6 @@ AUDIT_RULES = [(m, re.compile(p + "$"), c, a) for m, p, c, a in [
     ("POST", r"/api/admins/(\d+)/reset-password", "account", "Set admin password"),
     ("DELETE", r"/api/admins/(\d+)", "account", "Deleted admin account"),
     ("POST", r"/api/alerts/(\d+)/ack", "alerts", "Acknowledged an alert"),
-    ("DELETE", r"/api/whitelist/([^/]+)", "whitelist", "Removed from whitelist"),
     ("DELETE", r"/api/admin/database/([^/]+/[^/]+)", "data", "Deleted a record"),
     ("DELETE", r"/api/admin/database/([^/]+)", "data", "Cleared a table"),
     ("POST", r"/api/admin/reset", "data", "Deleted all detection data"),

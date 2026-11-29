@@ -7,8 +7,8 @@ config_run.json (written by ds_control.py from the DeepStream page):
   {"streams": [{"name", "type": "rtsp"|"file", "uri", "transport": "tcp"|"udp"}], "zones": {camera: zone},
    "labels": [...], "save_every_s": 5, "frame_skip": 2, "loop_files": true, "incoming": "/root/PERIMETER/data/incoming"}
 Pipeline: N x nvurisrcbin → nvstreammux 1920x1080 → nvinfer (YOLO) → nvtracker → nvvideoconvert RGBA → probe → fakesink.
-Per frame, every detection's foot point is placed in the camera's zones (zones.py): alert region → Boundry-object
-(breach), outside the perimeter line → outside-person / outside-object, inside → nothing. One whole frame per camera
+Per frame, every detection is placed in the camera's zones (zones.py): a person ON the perimeter line (the line runs
+through the box) → Boundry-object (breach: climbing over the wall), outside the perimeter line → outside-person / outside-object, inside → nothing. One whole frame per camera
 and class at most every save_every_s seconds is written to incoming/ as <camera>_<class>_<YYYYMMDD-HHMMSS>.jpg (960x540,
 boxes + zones drawn) — exactly what the dashboard ingests. Live view: every 2 s per camera a 960x540 frame (zones +
 boxes) in /dev/shm/perimeter_snap/<camera>.jpg, and the same frame without drawings in <camera>.clean.jpg (zone drawing).
@@ -26,8 +26,8 @@ than the image retention are deleted. Person crossed the wall (zones.LineCrossin
 for 3 frames, then inside for 3 → that frame's person is a breach ("crossed", region "Perimeter line").
 Throws both ways (28 Nov 2026, the user's choice): a camera's "throw_dir" = both (default) / in / out; the alert says
 "thrown in" or "thrown out". A throw is sent to the dashboard ONLY with a person near the wall (zones.near_wall: in a
-near-wall region, or close to the perimeter line when none is drawn) within PERSON_LOOKBACK_S before it or
-PERSON_AFTER_S after it (the user, 28 Nov 2026: no person = a false alert) → alert rule *thrower (a main alert); a throw
+near-wall region, or close to the perimeter line when none is drawn) within PERSON_LOOKBACK_S (60 s) BEFORE it (the user,
+29 Nov 2026: that person threw it; no "after the throw" wait any more) → alert rule *thrower (a main alert); a throw
 with nobody near is only logged. Landing / left objects (landing.py, PatchCore, step E): a camera with
 a landing zone hands the landing worker — its OWN process, started here once a memory exists (bank.py) and started
 again if it ever stops — one picture about every LANDING_EVERY_S (the landing tiles' part at full size + the frame at
@@ -65,9 +65,8 @@ RETRY_S = int(os.environ.get("PERIMETER_RETRY_S", "60"))
 HANG_S, EXIT_S, CLOSE_S, CLOSE_MAX = 60, 20, 60, 3   # watchdog(): main loop silent / shutdown / old connection closing
 TRACKER = "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app/config_tracker_NvDCF_perf.yml"
 THROW_DIRS = {"both": ("in", "out"), "in": ("in",), "out": ("out",)}
-PERSON_LOOKBACK_S = 8.0                               # spec fusion.person_lookback_s
-PERSON_AFTER_S = 10.0                                 # …or a person near the wall up to this long AFTER the throw (28 Nov
-                                                      # 2026, the user: no person before or after = a false alert, not sent)
+PERSON_LOOKBACK_S = 60.0                              # a person near the wall up to 1 min before the throw (the user,
+                                                      # 29 Nov 2026; the spec's fusion.person_lookback_s was 8 s)
 LANDING_EVERY_S = 1.0                                 # spec anomaly.check_interval_s
 LANDING_SHM = f"{SHM}/perimeter_landing"
 LANDING_STATE = f"{SHM}/perimeter_landing_state.json"
@@ -159,7 +158,6 @@ class App:
         self.throw_cams = [s["name"] for s in self.srcs if s.get("throw")]
         self.throw_det, self.throw_q, self.throw_cv = {}, {}, threading.Condition()
         self.throw_n = collections.Counter()               # camera → throws, dropped frames, frames fed
-        self.throw_wait = collections.defaultdict(list)    # camera → throws waiting (≤ PERSON_AFTER_S) for a person near the wall
         self.cam_frame = collections.Counter()
         self.throw_day = None
         self.near_seen = {}                                # camera → monotonic time a person was near the wall / outside
@@ -308,13 +306,9 @@ class App:
         q = self.throw_q[cam]
         while True:
             with self.throw_cv:
-                if not q:
+                while not q:
                     self.throw_cv.wait(1.0)
-                item = q.popleft() if q else None
-            if self.throw_wait.get(cam):
-                self.settle_throws(cam)
-            if item is None:
-                continue
+                item = q.popleft()
             fno, t, wall, crop, persons, mode = item
             det = self.throw_det.get(cam)
             if det is None or not det.ok or crop.shape != (det.box[3] - det.box[1], det.box[2] - det.box[0]):
@@ -342,37 +336,14 @@ class App:
                         f.write(jpg.tobytes())
                     os.replace(os.path.join(d, "." + name + ".part"), os.path.join(d, name))
                     self.throw_n[(cam, "images_" + day)] += 1
-                    if ev["thrower"]:
+                    if ev["thrower"]:                          # nobody near the wall in the last minute: logged only
                         self.throw_to_dashboard(cam, ev, jpg.tobytes(), wall, mode)
-                    else:                                      # no person yet: an alert only if one shows up soon
-                        self.throw_wait[cam].append((time.monotonic() + PERSON_AFTER_S, ev, jpg.tobytes(), wall, mode))
             with open(os.path.join(self.throws_dir, "events.jsonl"), "a") as f:
                 f.write(json.dumps(ev) + "\n")
         except OSError as e:
             log(f"THROW {cam}: not written: {e!r}")
-        log(f"THROW {cam}: thrown {ev.get('dir', 'in')}{' (person near the wall)' if ev.get('thrower') else ''}, {ev['curve']} over the line at {ev['crossing_xy']}, {ev['points']} points, "
+        log(f"THROW {cam}: thrown {ev.get('dir', 'in')}{' (person near the wall)' if ev.get('thrower') else ' — nobody near the wall in the last minute: not alerted'}, {ev['curve']} over the line at {ev['crossing_xy']}, {ev['points']} points, "
             f"{ev['speed_px_f']} px/frame, fit {ev['fit_rms']} px → {ev['image']}")
-
-    def settle_throws(self, cam):
-        """throws without a person near the wall: one appears within PERSON_AFTER_S → the alert (and the landing worker
-        is told: events.jsonl update line); none → logged only (birds, leaves: the user's rule, 28 Nov 2026)"""
-        now, seen, keep = time.monotonic(), self.near_seen.get(cam), []
-        for deadline, ev, jpg, wall, mode in self.throw_wait[cam]:
-            if seen is not None and seen >= ev.get("t_start", 0) - PERSON_LOOKBACK_S:
-                ev = {**ev, "thrower": True}
-                self.throw_to_dashboard(cam, ev, jpg, wall, mode)
-                try:
-                    with open(os.path.join(self.throws_dir, "events.jsonl"), "a") as f:
-                        f.write(json.dumps({"update": True, "camera": cam, "ts": ev["ts"], "thrower": True}) + "\n")
-                except OSError:
-                    pass
-                log(f"THROW {cam}: a person near the wall after the throw of {ev['ts'][11:19]} → alert")
-            elif now >= deadline:
-                self.throw_n[(cam, "no_person")] += 1
-                log(f"THROW {cam}: no person near the wall within {PERSON_AFTER_S:.0f} s of the throw of {ev['ts'][11:19]} → not alerted")
-            else:
-                keep.append((deadline, ev, jpg, wall, mode))
-        self.throw_wait[cam] = keep
 
     def throw_to_dashboard(self, cam, ev, jpg: bytes, wall, mode):
         """the throw → the dashboard's incoming/ like any camera image: <camera>_thrown-object_<time>.jpg (the review

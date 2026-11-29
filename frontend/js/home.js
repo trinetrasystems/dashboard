@@ -8,7 +8,7 @@ const H = { d: null, picTick: 0 };
 const KINDS = [
   { key: 'throw', title: 'Throws over the wall', icon: 'alert-triangle' },
   { key: 'unattended', title: 'Unattended objects', icon: 'package' },
-  { key: 'loiter', title: 'Loitering outside', icon: 'user' },
+  { key: 'loiter', title: 'Loitering near the wall', icon: 'user' },
   { key: 'climb', title: 'Climbing over the wall', icon: 'shield' },
 ];
 

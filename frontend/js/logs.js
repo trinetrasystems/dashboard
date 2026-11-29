@@ -259,7 +259,7 @@ function renderCharts() {
 }
 
 function lineChartSVG(data) {
-  if (data.length === 0) return `<div style="text-align:center;color:var(--text-dim);padding:30px;font-size:12px;">no data</div>`;
+  if (data.length === 0) return `<div style="text-align:center;color:var(--text-dim);padding:30px;font-size:14px;">no data</div>`;
   const max = Math.max(...data, 1);
   const pts = data.map((v, i) => {
     const x = 50 + i * 15;
@@ -284,7 +284,7 @@ function lineChartSVG(data) {
 }
 
 function hbarChartSVG(data, color) {
-  if (data.length === 0) return `<div style="text-align:center;color:var(--text-dim);padding:30px;font-size:12px;">no data</div>`;
+  if (data.length === 0) return `<div style="text-align:center;color:var(--text-dim);padding:30px;font-size:14px;">no data</div>`;
   const max = Math.max(...data.map(d => d[1]), 1);
   const colorFor = typeof color === 'function' ? color : () => color;
   let out = '';
@@ -299,7 +299,7 @@ function hbarChartSVG(data, color) {
 }
 
 function vbarChartSVG(data, color) {
-  if (data.length === 0) return `<div style="text-align:center;color:var(--text-dim);padding:30px;font-size:12px;">no data</div>`;
+  if (data.length === 0) return `<div style="text-align:center;color:var(--text-dim);padding:30px;font-size:14px;">no data</div>`;
   const max = Math.max(...data.map(d => d[1]), 1);
   const barW = 60; const gap = 40; const x0 = 50;
   let out = `<line x1="${x0}" y1="160" x2="${x0 + data.length * (barW + gap)}" y2="160" stroke="var(--border)"/>`;
@@ -316,7 +316,7 @@ function vbarChartSVG(data, color) {
 
 function alertStackSVG(breach, warn) {
   const n = Math.max(breach.length, warn.length);
-  if (n === 0) return `<div style="text-align:center;color:var(--text-dim);padding:30px;font-size:12px;">no data</div>`;
+  if (n === 0) return `<div style="text-align:center;color:var(--text-dim);padding:30px;font-size:14px;">no data</div>`;
   const totals = [];
   for (let i = 0; i < n; i++) totals.push((breach[i] || 0) + (warn[i] || 0));
   const max = Math.max(...totals, 1);

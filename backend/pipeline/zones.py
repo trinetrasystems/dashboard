@@ -5,8 +5,7 @@ All points are fractions of the frame (0..1, x right, y down), so they hold for 
 
     {"line": [[x, y], ...],           # the perimeter line (wall / fence top), a polyline of 2+ points
      "outside": [x, y],               # a point on the OUTSIDE of the line (the inside is the other side)
-     "regions": [{"name": "Wall top", "kind": "alert",  "points": [[x, y], ...]},   # anything here = breach
-                 {"name": "Gate A",   "kind": "watch",  "points": [...]},           # the client's alert rules decide
+     "regions": [{"name": "Gate A",   "kind": "watch",  "points": [...]},           # the team's custom rules decide
                  {"name": "Near wall","kind": "near",   "points": [...]},           # a watch region the throw / loitering
                                                                                     # logic also uses (person near the wall)
                  {"name": "Road",     "kind": "ignore", "points": [...]},           # never reported
@@ -21,14 +20,17 @@ Band and landing regions are drawn by the Trinetra team only (DeepStream page) a
 describe() does not look at them.
 
 (Zones saved before 25 Nov 2026 had "alert": [...] and "ignore": [...] lists: read as regions "Alert 1", "Ignore 1", …)
+No-go areas ("alert" regions) are gone since 29 Nov 2026 (the user): an old one is read but means nothing, and the next
+save drops it. A PERSON ON THE PERIMETER LINE (the line runs through the person's box) is the breach instead —
+"Person climbing over the wall" at once.
 
 describe(): the foot point of a box (bottom centre — where the object stands) decides:
     in an ignore region                → None (not reported)
-    otherwise                          → {"kind": person|object, "regions": [names of alert / watch regions it is in],
-                                          "alert": in an alert region, "outside": outside the perimeter line}
+    otherwise                          → {"kind": person|object, "regions": [names of the watch / near regions it is in],
+                                          "alert": a person on the perimeter line, "outside": outside the line}
     nothing of the above (inside, no region)  → None
 cls(): the class written into the image file name (what the Logs / Visits pages show):
-    Boundry-object (alert region) > outside-person / outside-object > zone-person / zone-object (a watch region)
+    Boundry-object (a person on the perimeter line) > outside-person / outside-object > zone-person / zone-object (a watch region)
 A model trained on the perimeter classes themselves (label Boundry-object / outside-person / outside-object) keeps its
 meaning (alert / outside), and the drawn regions are still added.
 """
@@ -101,6 +103,7 @@ def is_outside(p, zone) -> bool:
     return s_out != 0 and s_p * s_out > 0
 
 
+CROSSED_REGION = "Perimeter line"       # the region name a person on / crossing the line is reported in
 NEAR_LINE = 0.15                        # no near-wall region drawn: "near the wall" = this close to the perimeter line
 ASPECT = 16 / 9                         # (in frame heights; x is scaled so a distance is the same in every direction)
 
@@ -167,23 +170,37 @@ def target_of(label: str) -> str:
     return "person" if (label or "").strip().lower() in PERSON_LABELS else "object"
 
 
+def box_on_line(box, line) -> bool:
+    """box = (left, top, width, height) as fractions of the frame: the perimeter line runs through it (a point of the
+    line inside the box, or a line segment crossing one of its sides)"""
+    if len(line or []) < 2:
+        return False
+    l, t, r, b = box[0], box[1], box[0] + box[2], box[1] + box[3]
+    pts = [_pt(p) for p in line]
+    if any(l <= x <= r and t <= y <= b for x, y in pts):
+        return True
+    sides = [((l, t), (r, t)), ((r, t), (r, b)), ((r, b), (l, b)), ((l, b), (l, t))]
+    return any(_segments_cross(pts[i], pts[i + 1], a, c) for i in range(len(pts) - 1) for a, c in sides)
+
+
 def describe(label: str, box, zone, frame_w: float, frame_h: float):
     """box = (left, top, width, height) in pixels of a frame_w x frame_h frame → what the object means here, or None"""
     zone = zone or {}
     foot = ((box[0] + box[2] / 2) / frame_w, (box[1] + box[3]) / frame_h)
-    centre = ((box[0] + box[2] / 2) / frame_w, (box[1] + box[3] / 2) / frame_h)
     if any(in_polygon(foot, r["points"]) for r in regions(zone, "ignore")):
         return None
     lab = (label or "").strip().lower()
     names, alert, near = [], lab == BREACH.lower(), False
     for r in regions(zone):
-        if r["kind"] == "ignore" or r["kind"] in DETECTION_KINDS:
-            continue
-        inside = in_polygon(foot, r["points"]) or (r["kind"] == "alert" and in_polygon(centre, r["points"]))
-        if inside:
+        if r["kind"] in ("ignore", "alert") or r["kind"] in DETECTION_KINDS:
+            continue                                  # (old no-go areas: nothing since 29 Nov 2026)
+        if in_polygon(foot, r["points"]):
             names.append(r["name"])
-            alert = alert or r["kind"] == "alert"
             near = near or r["kind"] == "near"
+    if target_of(lab) == "person" and lab != OUTSIDE_PERSON and \
+            box_on_line((box[0] / frame_w, box[1] / frame_h, box[2] / frame_w, box[3] / frame_h), zone.get("line")):
+        alert = True                                  # a person ON the perimeter line: climbing over the wall
+        names.append(CROSSED_REGION)
     outside = lab in (OUTSIDE_PERSON, OUTSIDE_OBJECT) or is_outside(foot, zone)
     if not (names or alert or outside):
         return None
@@ -191,7 +208,6 @@ def describe(label: str, box, zone, frame_w: float, frame_h: float):
     return {"kind": kind, "regions": names, "alert": alert, "outside": outside, "near": near}
 
 
-CROSSED_REGION = "Perimeter line"       # the region name a crossing is reported in (alert text: "… in Perimeter line")
 
 
 class LineCrossing:
@@ -290,8 +306,10 @@ def clean(zone) -> dict:
         if not isinstance(r, dict):
             raise ValueError("a region is {name, kind, points}")
         name, kind = str(r.get("name", "")).strip(), r.get("kind")
+        if kind == "alert":
+            continue                                  # no-go areas: removed 29 Nov 2026 (dropped on the next save)
         if kind not in KINDS:
-            raise ValueError("a region is an alert, watch, near-wall, ignore region, a throw band or a landing zone")
+            raise ValueError("a region is a near-wall, no-detection or watch region, a throw band or a landing zone")
         if not NAME_RE.match(name):
             raise ValueError(f"region name “{name[:40]}”: 1–40 letters, numbers, spaces, dots, dashes")
         if name.lower() in seen:
@@ -327,12 +345,18 @@ if __name__ == "__main__":                            # python3 zones.py: self-t
     z = clean({"line": [[0, 0.5], [1, 0.5]], "outside": [0.5, 0.2],
                "regions": [{"name": "Wall top", "kind": "alert", "points": [[0.2, 0.45], [0.8, 0.45], [0.8, 0.55], [0.2, 0.55]]},
                            {"name": "Gate", "kind": "watch", "points": [[0.85, 0.6], [1, 0.6], [1, 1], [0.85, 1]]}]})
+    assert [r["name"] for r in z["regions"]] == ["Gate"]                       # an old no-go area is dropped on save
     box = lambda cx, fy: (cx - 20, fy - 100, 40, 100)
     got = [classify("person", box(500, 300), z, 1000, 1000), classify("car", box(500, 300), z, 1000, 1000),
            classify("person", box(500, 800), z, 1000, 1000), classify("person", box(500, 520), z, 1000, 1000),
-           classify("person", box(900, 800), z, 1000, 1000)]
-    want = [OUTSIDE_PERSON, OUTSIDE_OBJECT, None, BREACH, ZONE_PERSON]
+           classify("person", box(900, 800), z, 1000, 1000), classify("car", box(500, 520), z, 1000, 1000)]
+    want = [OUTSIDE_PERSON, OUTSIDE_OBJECT, None, BREACH, ZONE_PERSON, None]    # a person on the line = breach, a car not
     assert got == want, got
+    assert describe("person", box(500, 520), z, 1000, 1000)["regions"] == [CROSSED_REGION]
+    old = {"line": [[0, 0.5], [1, 0.5]], "outside": [0.5, 0.2], "alert": [[[0, 0.7], [1, 0.7], [1, 1], [0, 1]]]}
+    assert describe("person", box(500, 900), old, 1000, 1000) is None          # an old no-go area means nothing
+    assert box_on_line((0.4, 0.3, 0.1, 0.1), [[0, 0.5], [1, 0.5]]) is False and box_on_line((0.4, 0.45, 0.1, 0.1), [[0, 0.5], [1, 0.5]])
+    assert box_on_line((0.4, 0.3, 0.1, 0.1), [[0.45, 0.35], [0.9, 0.9]])        # a line point inside the box
     assert describe("person", box(900, 800), z, 1000, 1000)["regions"] == ["Gate"]
     band = {"name": "Band 1", "kind": "band", "points": [[0.1, 0.4], [0.9, 0.4], [0.9, 0.6], [0.1, 0.6]]}
     land = {"name": "Landing 1", "kind": "landing", "points": [[0.1, 0.6], [0.9, 0.6], [0.9, 0.95], [0.1, 0.95]]}
@@ -349,7 +373,7 @@ if __name__ == "__main__":                            # python3 zones.py: self-t
         except ValueError:
             pass
     kept = keep_team_regions({**z, "regions": [z["regions"][0], {**band, "name": "Client band"}]}, z2)
-    assert [r["name"] for r in kept["regions"]] == ["Wall top", "Band 1", "Landing 1", "Near wall"], kept
+    assert [r["name"] for r in kept["regions"]] == ["Gate", "Band 1", "Landing 1", "Near wall"], kept
     land_out = {"name": "Landing out", "kind": "landing", "points": [[0.1, 0.05], [0.9, 0.05], [0.9, 0.4], [0.1, 0.4]]}
     assert region_side(land, z2) == "inside" and region_side(land_out, z2) == "outside" and region_side(land, {}) is None
     zi = {**z, "regions": z["regions"] + [{"name": "Neighbour", "kind": "ignore", "points": [[0.4, 0.1], [0.6, 0.1], [0.6, 0.9], [0.4, 0.9]]}]}

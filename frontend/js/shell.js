@@ -185,8 +185,6 @@ const NAV = [
     { icon: 'shield',     label: 'Live',            href: 'index.html',      need: 'live' },
     { icon: 'bell',       label: 'Alerts',          href: 'alerts.html',     need: 'live' },
     { icon: 'line-chart', label: 'Logs & Charts',   href: 'logs.html',       need: 'logs' },
-    { icon: 'route',      label: 'Visits',          href: 'visits.html',     need: 'visits' },
-    { icon: 'check-circle', label: 'Whitelist',     href: 'whitelist.html',  need: 'whitelist' },
   ]},
   { section: 'Administration', items: [
     { icon: 'user',       label: 'Users',           href: 'users.html',      need: 'admin' },
@@ -500,8 +498,8 @@ document.head.insertAdjacentHTML('beforeend', `<style>
   .alert-strip.crit .as-icon { background: var(--red); }
   .alert-strip .as-main { flex: 1; min-width: 200px; }
   .alert-strip .as-title { font-weight: 700; }
-  .alert-strip .as-sub { font-size: 14px; color: var(--text-muted); }
-  .alert-strip .btn { height: 38px; font-size: 15px; }
+  .alert-strip .as-sub { font-size: 16px; color: var(--text-muted); }
+  .alert-strip .btn { height: 38px; font-size: 17px; }
   @keyframes strip-flash { 0%, 100% { box-shadow: 0 0 0 0 rgba(239,68,68,.55); } 50% { box-shadow: 0 0 0 8px rgba(239,68,68,0); background: var(--surface); } }
   @media (prefers-reduced-motion: reduce) { .alert-strip.crit { animation: none; } }
 </style>`);

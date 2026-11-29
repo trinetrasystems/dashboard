@@ -18,14 +18,17 @@ rule, camera and region, not per tracking id). One alert per presence (also when
 `repeat` minutes re-alerts while the presence goes on (0 = once).
 Offline: a camera that blinks back for a few seconds does not reset its outage — only 60 s of video in a row does.
 
-Each rule: cameras ([] = all), region (*alert = any alert region, *outside = outside the perimeter line, *any = any
+Each rule: cameras ([] = all), region (*alert = a person on the perimeter line — climbing over the wall (29 Nov 2026;
+before: any no-go area), *outside = outside the perimeter line, *any = any
 region or outside, *near = any near-wall zone, *crossed = a person who crossed the perimeter line from outside to inside
 (the pipeline's LineCrossing; such a frame is also an alert-region breach), *thrown = an object the pipeline's
 throw detection saw thrown over the wall, in or out (alert kind "throw"), *thrower = such a throw with a person near the
 wall / outside it just before, *landed = a thrown object the landing detection (PatchCore) then found on the ground
-(alert kind "landing"), *unattended = a new object left in a landing zone with nobody near it (kind "unattended"), or
+(alert kind "landing"), *unattended = a new object left in a landing zone for the set time, people around or not (kind "unattended"), or
 one region's name), target (person / object / any), active days + hours (overnight allowed), cooldown, severity
-(critical / warning), sound. Whitelisted labels never alert.
+(critical / warning), sound. (The whitelist is gone since 29 Nov 2026: nothing is exempt.)
+Custom rules (no built-in key) are the Trinetra team's: the client's admins only switch the built-in alerts on / off and
+set their times (app.py).
 
 One throw, one alert (spec §7.6 "a later, stronger match upgrades an open alert"): the throw rules (*thrown, *thrower,
 *landed) of a camera within FUSE_S of each other make ONE alert — the first one is stored, a stronger one (Critical
@@ -50,7 +53,7 @@ SEVERITIES = ("critical", "warning")
 # the worker takes back what it added for that alert.
 FEEDBACK_LEARN = {"landing": "bank", "unattended": "bank", "anomaly": "bank", "throw": "negatives"}
 NO_FALSE_ALARM_KINDS = ("offline",)                 # a camera without video is a fact, not a detection
-SPECIAL_REGIONS = {"*alert": "a no-go area", "*outside": "outside the perimeter line", "*any": "any region or outside",
+SPECIAL_REGIONS = {"*alert": "on the perimeter line", "*outside": "outside the perimeter line", "*any": "any region or outside",
                    "*near": "any near-wall zone", "*crossed": "crossed the perimeter line",
                    "*thrown": "thrown over the wall", "*thrower": "thrown over the wall, person near",
                    "*landed": "thrown over the wall and landed", "*unattended": "object left (unattended)"}
@@ -113,9 +116,12 @@ LANDING_RULES = [
     {"name": "Unattended object", "type": "presence", "region": "*unattended", "target": "any",
      "severity": "critical", "cooldown": 1},
 ]
-# The user's alert model (28 Nov 2026): 4 MAIN alerts (critical: siren, flashing bar, speaker) and MINOR ones
-# (warning: listed only, no sound). A throw is alerted only with a person near the wall (the pipeline decides), its
-# landing and an object left by it join that one alert.
+# The user's alert model (28 Nov 2026, changed 29 Nov): 4 MAIN alerts (critical: siren, flashing bar, speaker) and one
+# MINOR (warning: listed only, no sound). A throw is alerted only with a person near the wall in the minute before it (the
+# pipeline decides); its landing joins that one alert. "Unattended object" = two rules with ONE time: an object the
+# detector sees in a near-wall region (dwell, *near) and a new object the landing memory finds in a landing zone
+# (*unattended; the time goes to the landing worker: ds/landing/alert_times.json) — people around it or not.
+# Loitering = a person in a near-wall region for the set time. Climbing = a person on the perimeter line, at once.
 DEFAULT_RULES = [
     {"name": "Person threw something over the wall", "type": "presence", "region": "*thrower", "target": "any",
      "severity": "critical", "cooldown": 1},
@@ -124,12 +130,12 @@ DEFAULT_RULES = [
     {"name": "Unattended object", "type": "presence", "region": "*unattended", "target": "any",
      "severity": "critical", "cooldown": 0, "gap": 10},   # each left object is reported once by the landing worker:
                                                          # no quiet time, and two objects 10 s apart are two alerts
-    {"name": "Person loitering outside the wall", "type": "dwell", "region": "*outside", "target": "person", "minutes": 5,
+    {"name": "Unattended object", "type": "dwell", "region": "*near", "target": "object", "minutes": 1,
+     "severity": "critical"},
+    {"name": "Person loitering near the wall", "type": "dwell", "region": "*near", "target": "person", "minutes": 5,
      "severity": "critical"},
     {"name": "Person climbing over the wall", "type": "presence", "region": "*alert", "target": "person",
      "severity": "critical", "cooldown": 1},
-    {"name": "Object left outside the wall", "type": "dwell", "region": "*outside", "target": "object", "minutes": 10,
-     "severity": "warning", "sound": False},
     {"name": "Camera offline", "type": "offline", "minutes": 5, "severity": "warning", "sound": False},
 ]
 # the simple Alert settings page: which built-in alert a rule is (None = a custom rule, Trinetra team)
@@ -139,8 +145,15 @@ def rule_key(r) -> Optional[str]:
         return "offline"
     return {"*thrower": "throw", "*landed": "landed", "*unattended": "unattended", "*thrown": "throw_alone"}.get(reg) or (
         "climb" if reg == "*alert" and typ == "presence" else
-        "loiter" if reg == "*outside" and typ == "dwell" and tgt == "person" else
+        "loiter" if reg in ("*near", "*outside") and typ == "dwell" and tgt == "person" else
+        "unattended_near" if reg == "*near" and typ == "dwell" and tgt == "object" else
         "left_outside" if reg == "*outside" and typ == "dwell" and tgt == "object" else None)
+
+
+# the 29 Nov 2026 model on an existing install, once (alert_rules_v3): loitering = near the wall, "Object left outside
+# the wall" removed (an object near the wall is an unattended object now), the near-wall unattended rule added
+V3 = {"loiter": {"name": "Person loitering near the wall", "region": "*near"},
+      "unattended": {"cooldown": 0, "gap": 10}}
 
 
 V2 = {   # key → what the one-time update sets on an existing install (names, levels, minutes of the user's model)
@@ -199,6 +212,7 @@ def migrate(conn):
         conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_throw_seeded (x)")   # a new install has it already
         conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_landing_seeded (x)")
         conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_v2 (x)")
+        conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_v3 (x)")
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='alert_rules_throw_seeded'").fetchone():
         conn.execute("CREATE TABLE alert_rules_throw_seeded (x)")   # (the throw-alone rule is not used any more)
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='alert_rules_landing_seeded'").fetchone():
@@ -225,6 +239,25 @@ def migrate(conn):
                              [json.dumps(v) if isinstance(v, list) else v for v in c.values()])
                 print(f"[migrate] alert rule added: {r['name']}")
         conn.execute("CREATE TABLE alert_rules_v2 (x)")
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='alert_rules_v3'").fetchone():
+        keys = {}
+        for row in conn.execute("SELECT id, region, type, target FROM alert_rules ORDER BY id").fetchall():
+            keys.setdefault(rule_key(dict(zip(("id", "region", "type", "target"), row))), []).append(row[0])
+        for k, sets in V3.items():
+            for rid in keys.get(k, [])[:1]:
+                conn.execute(f"UPDATE alert_rules SET {', '.join(_q(c) + '=?' for c in sets)} WHERE id=?", [*sets.values(), rid])
+                print(f"[migrate] alert rule {rid} → {sets}")
+        for rid in keys.get("left_outside", []):     # its alerts stay in the history (rule_name kept on each alert)
+            conn.execute("DELETE FROM alert_rules WHERE id=?", (rid,))
+            print(f"[migrate] alert rule {rid} (Object left outside the wall) removed: an unattended object now")
+        if "unattended_near" not in keys:
+            r = next(r for r in DEFAULT_RULES if rule_key(r) == "unattended_near")
+            land = conn.execute("SELECT enabled FROM alert_rules WHERE region='*unattended' ORDER BY id LIMIT 1").fetchone()
+            c = check({**r, "enabled": bool(land[0]) if land else True})
+            conn.execute(f"INSERT INTO alert_rules({', '.join(_q(k) for k in c)}) VALUES({', '.join('?' * len(c))})",
+                         [json.dumps(v) if isinstance(v, list) else v for v in c.values()])
+            print("[migrate] alert rule added: Unattended object (near the wall)")
+        conn.execute("CREATE TABLE alert_rules_v3 (x)")
 
 
 def _q(k):
@@ -255,7 +288,7 @@ def check(body: dict, known_cameras: Optional[set] = None) -> dict:
     if target not in TARGETS:
         raise ValueError("Who: person, object or any")
     try:
-        minutes = round(float(body.get("minutes") or 0), 2)
+        minutes = round(float(body.get("minutes") or 0), 4)      # (seconds allowed: 5 s = 0.0833 min)
         count = int(body.get("count") or 0)
         cooldown = round(float(body.get("cooldown") or 0), 2)
         gap = round(float(body.get("gap") if body.get("gap") not in (None, "") else 60), 1)
@@ -266,7 +299,9 @@ def check(body: dict, known_cameras: Optional[set] = None) -> dict:
         raise ValueError("Gone after: 10–3600 seconds unseen")
     if not 0 <= repeat <= 24 * 60:
         raise ValueError("Repeat: 0–1440 minutes (0 = once per presence)")
-    if typ in ("dwell", "offline") and not 0.5 <= minutes <= 24 * 60:
+    if typ == "dwell" and not 5 / 60 - 1e-4 <= minutes <= 24 * 60:
+        raise ValueError("Time: 5 seconds – 1440 minutes")
+    if typ == "offline" and not 0.5 <= minutes <= 24 * 60:
         raise ValueError("Minutes: 0.5–1440")
     if typ == "count" and not 1 <= count <= 1000:
         raise ValueError("Count: 1–1000")
@@ -396,7 +431,7 @@ class Engine:
                                        (frame, camera, ts_local.isoformat(timespec="milliseconds"), image, json.dumps(clean)))
                     if not cur.rowcount:
                         return []                    # the same frame, saved as another class's image: counted once
-                    wl = {r[0].lower() for r in conn.execute("SELECT badge FROM whitelist")}
+                    wl = set()                       # the whitelist is gone (29 Nov 2026): nothing is exempt
                     rules = [row_out(r) for r in conn.execute("SELECT * FROM alert_rules WHERE enabled=1 AND type!='offline'")]
                     rules.sort(key=lambda r: -SEV_RANK.get(r["severity"], 0))   # Critical first (one throw, one alert)
                     for rule in rules:
@@ -495,11 +530,16 @@ class Engine:
             if not rule.get("repeat") or now_utc - datetime.fromisoformat(prev["triggered_at"]) < timedelta(minutes=rule["repeat"]):
                 return None
         what = self._what(rule, hit)
-        at = "outside the wall" if rule["region"] == "*outside" else f"in {where}"      # plain words for the client
+        at = {"*outside": "outside the wall", "*near": "near the wall"}.get(rule["region"], f"in {where}")   # plain words
         if rule["region"] in THROW_FAMILY or rule["region"] == "*unattended":
             msg = self._throw_msg(rule, hit)
         elif rule["region"] == "*alert" and any(o.get("crossed") for o in hit):
             msg = f"{what} climbed over the wall (crossed the perimeter line)"
+        elif rule["region"] == "*alert":
+            msg = f"{what} on the perimeter line (climbing over the wall)"
+        elif rule_key(rule) == "unattended_near":
+            lab = next((o.get("label") for o in hit if o.get("label")), "")
+            msg = f"Object{f' ({lab})' if lab and lab != 'object' else ''} left near the wall for {int(dur // 60)} min {int(dur % 60)} s"
         elif rule["type"] == "dwell":
             msg = f"{what} {at} for {int(dur // 60)} min {int(dur % 60)} s"
         else:
@@ -514,7 +554,7 @@ class Engine:
         way = {"in": "in over the wall", "out": "out over the wall"}.get(o.get("throw_dir"), "over the wall")
         where = ", ".join(o.get("regions") or []) or "a landing zone"
         if rule["region"] == "*unattended":
-            return f"Object left in {where}" + (f" for {o['age_s']} s, nobody near it" if o.get("age_s") else ", nobody near it")
+            return f"Object left in {where}" + (f" for {o['age_s']} s" if o.get("age_s") else "")
         if rule["region"] == "*landed":
             return f"Object thrown {way} — landed in {where}"
         if rule["region"] == "*thrower":

@@ -102,8 +102,31 @@ def init_db():
         # Alert rules (the Alerts page) + frame observations; the alerts table also holds rule alerts
         alert_rules.migrate(conn)
         conn.commit()
+        sync_alert_times(conn)
     finally:
         conn.close()
+
+
+def sync_alert_times(conn=None):
+    """the Alert settings' "Unattended object" time → the landing worker (ds/landing/alert_times.json, read again when it
+    changes): the same time as the near-wall rule (both are "Unattended object" on the page)"""
+    own = conn is None
+    conn = conn or db()
+    try:
+        r = conn.execute("SELECT minutes FROM alert_rules WHERE region='*near' AND type='dwell' AND target='object' "
+                         "ORDER BY id LIMIT 1").fetchone()
+    finally:
+        if own:
+            conn.close()
+    secs = round(float(r[0]) * 60) if r and r[0] else 60
+    try:
+        d = ds_control.DS / "landing"
+        d.mkdir(parents=True, exist_ok=True)
+        tmp = d / ".alert_times.json.part"
+        tmp.write_text(json.dumps({"unattended_s": secs}))
+        os.replace(tmp, d / "alert_times.json")
+    except OSError as e:
+        print(f"[alert times] not written: {e!r}")
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1675,109 +1698,7 @@ def api_session_detections(session_id: int):
 
 
 # ─── /api/visits — list of all visits (sessions) with duration + badge ────
-@app.get("/api/visits")
-def api_visits(badge: Optional[str] = None, status: str = "all",
-               date: Optional[str] = None, limit: int = 200):
-    """List visits (sessions), newest first.
-
-    Query params:
-      badge:  filter by specific badge
-      status: 'open' | 'closed' | 'all'
-      date:   YYYY-MM-DD (filter by first_seen date in local time)
-      limit:  max rows
-    """
-    where = []
-    params = []
-    if badge:
-        where.append("s.badge = ?"); params.append(badge)
-    if status == "open":
-        where.append("s.closed = 0")
-    elif status == "closed":
-        where.append("s.closed = 1")
-    if date:
-        where.append("date(s.first_seen, 'localtime') = ?"); params.append(date)
-    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
-
-    conn = db()
-    try:
-        rows = conn.execute(f"""
-            SELECT s.id, s.badge, s.first_seen, s.last_seen, s.last_camera,
-                   s.total_sightings, s.closed, s.closed_at, s.cameras_json,
-                   CASE WHEN LOWER(s.badge) IN (SELECT LOWER(badge) FROM whitelist) THEN 1 ELSE 0 END AS whitelisted
-            FROM sessions s
-            {where_sql}
-            ORDER BY s.first_seen DESC
-            LIMIT ?
-        """, [*params, limit]).fetchall()
-
-        visits = []
-        for r in rows:
-            first = datetime.fromisoformat(r["first_seen"])
-            last  = datetime.fromisoformat(r["last_seen"])
-            duration = (last - first).total_seconds()
-            cams = json.loads(r["cameras_json"] or "{}")
-            visits.append({
-                "id": r["id"],
-                "badge": r["badge"],
-                "first_seen": r["first_seen"],
-                "last_seen": r["last_seen"],
-                "duration_seconds": int(duration),
-                "total_sightings": r["total_sightings"],
-                "last_camera": r["last_camera"],
-                "closed": bool(r["closed"]),
-                "closed_at": r["closed_at"],
-                "cameras": cams,                          # {"cam-a": 5, "cam-b": 2}
-                "whitelisted": bool(r["whitelisted"]),
-            })
-        return visits
-    finally:
-        conn.close()
-
-
-@app.get("/api/visits/{visit_id}/timeline")
-def api_visit_timeline(visit_id: int):
-    """Return all detections for one visit (session_id), oldest first
-    so it reads naturally as a timeline (entry → sightings → exit)."""
-    conn = db()
-    try:
-        # Validate the session exists and grab its metadata
-        sess = conn.execute(
-            "SELECT id, badge, first_seen, last_seen, total_sightings, closed, "
-            "closed_at, last_camera FROM sessions WHERE id=?",
-            (visit_id,)
-        ).fetchone()
-        if not sess:
-            raise HTTPException(404, f"visit {visit_id} not found")
-
-        rows = conn.execute("""
-            SELECT id, filename, camera, badge, timestamp, type
-            FROM detections WHERE session_id=?
-            ORDER BY timestamp ASC
-        """, (visit_id,)).fetchall()
-        archive = Path(config.ARCHIVE_DIR)
-        return {
-            "visit": {
-                "id": sess["id"],
-                "badge": sess["badge"],
-                "first_seen": sess["first_seen"],
-                "last_seen": sess["last_seen"],
-                "total_sightings": sess["total_sightings"],
-                "closed": bool(sess["closed"]),
-                "closed_at": sess["closed_at"],
-                "last_camera": sess["last_camera"],
-            },
-            "detections": [{
-                "id": r["id"],
-                "filename": r["filename"],
-                "camera": r["camera"],
-                "badge": r["badge"],
-                "timestamp": r["timestamp"],
-                "type": r["type"],
-                "has_image": (archive / r["filename"]).exists(),
-            } for r in rows],
-        }
-    finally:
-        conn.close()
+# (/api/visits — the Visits page — removed on 29 Nov 2026 at the user's request)
 
 
 # ─── /api/sessions/active — currently in premises ─────────────────────────
@@ -2015,53 +1936,8 @@ def api_detections_export(request: Request, date: Optional[str] = None, month: O
     )
 
 
-# ─── /api/whitelist ───────────────────────────────────────────────────────
-@app.get("/api/whitelist")
-def api_whitelist_get():
-    conn = db()
-    try:
-        rows = conn.execute(
-            "SELECT badge, reason, added_at FROM whitelist ORDER BY added_at DESC"
-        ).fetchall()
-        return [dict(r) for r in rows]
-    finally:
-        conn.close()
-
-
-_BADGE_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
-
-
-@app.post("/api/whitelist")
-async def api_whitelist_add(request: Request):
-    body = await read_json(request)
-    badge = _str(body, "badge", maxlen=64).strip()           # as the class / label is spelt; matched without case
-    reason = _str(body, "reason", maxlen=200).strip()
-    if not badge:
-        raise HTTPException(400, "badge required")
-    if not _BADGE_RE.match(badge):
-        raise HTTPException(400, "Badge may only contain letters, numbers and hyphens")
-    conn = db()
-    try:
-        with conn:
-            conn.execute("DELETE FROM whitelist WHERE badge=? COLLATE NOCASE", (badge,))
-            conn.execute("INSERT INTO whitelist(badge, reason) VALUES (?,?)", (badge, reason))
-    finally:
-        conn.close()
-    audit(request, "whitelist", "Added to whitelist", f"{badge}: {reason}"[:200])
-    return {"ok": True}
-
-
-@app.delete("/api/whitelist/{badge}")
-def api_whitelist_remove(badge: str, request: Request):
-    conn = db()
-    try:
-        with conn:
-            cur = conn.execute("DELETE FROM whitelist WHERE badge=? COLLATE NOCASE", (badge[:64],))
-    finally:
-        conn.close()
-    if not cur.rowcount:
-        raise HTTPException(404, "Not on the whitelist")
-    return {"ok": True}
+# (the whitelist — /api/whitelist — was removed on 29 Nov 2026 at the user's request: nothing is exempt from alerts;
+#  the table stays in the database, unused)
 
 
 def _rule_dwell_minutes() -> dict:
@@ -2257,6 +2133,7 @@ async def _rule_body(request: Request) -> dict:
 
 @app.post("/api/alert-rules")
 async def api_alert_rule_create(request: Request):
+    # (access.py: the Trinetra team only — custom rules are not the client's, the user 29 Nov 2026)
     c = await _rule_body(request)
     conn = db()
     try:
@@ -2267,9 +2144,11 @@ async def api_alert_rule_create(request: Request):
             cur = conn.execute(f"INSERT INTO alert_rules({', '.join(alert_rules._q(k) for k in cols)}) VALUES({', '.join('?' * len(cols))})",
                                [json.dumps(v) if isinstance(v, list) else v for v in cols.values()])
         request.state.audit_target = c["name"]
-        return alert_rules.row_out(conn.execute("SELECT * FROM alert_rules WHERE id=?", (cur.lastrowid,)).fetchone())
+        out = alert_rules.row_out(conn.execute("SELECT * FROM alert_rules WHERE id=?", (cur.lastrowid,)).fetchone())
     finally:
         conn.close()
+    sync_alert_times()
+    return out
 
 
 @app.put("/api/alert-rules/{rule_id}")
@@ -2277,18 +2156,31 @@ async def api_alert_rule_update(rule_id: int, request: Request):
     c = await _rule_body(request)
     conn = db()
     try:
-        if not conn.execute("SELECT 1 FROM alert_rules WHERE id=?", (rule_id,)).fetchone():
+        old = conn.execute("SELECT * FROM alert_rules WHERE id=?", (rule_id,)).fetchone()
+        if not old:
             raise HTTPException(404, "Alert rule not found")
+        if request.state.ident.get("role") != "support":
+            # the client (admins, users with "Change alert settings"): only the built-in alerts, only on / off + the time
+            # (custom rules are the Trinetra team's — the user, 29 Nov 2026)
+            if not alert_rules.rule_key(dict(old)):
+                raise HTTPException(403, "Custom rules are set up by the Trinetra team")
+            o = alert_rules.row_out(old)
+            c = {**{k: o[k] for k in c}, "enabled": c["enabled"],
+                 "minutes": c["minutes"] if o["type"] in ("dwell", "offline") else o["minutes"]}
         with _db_lock, conn:
             conn.execute(f"UPDATE alert_rules SET {', '.join(alert_rules._q(k) + '=?' for k in c)}, updated_at=? WHERE id=?",
-                         [json.dumps(v) if isinstance(v, list) else v for v in c.values()] + [datetime.now().isoformat(timespec="seconds"), rule_id])
-        return alert_rules.row_out(conn.execute("SELECT * FROM alert_rules WHERE id=?", (rule_id,)).fetchone())
+                         [json.dumps(v) if isinstance(v, list) else (int(v) if isinstance(v, bool) else v) for v in c.values()]
+                         + [datetime.now().isoformat(timespec="seconds"), rule_id])
+        out = alert_rules.row_out(conn.execute("SELECT * FROM alert_rules WHERE id=?", (rule_id,)).fetchone())
     finally:
         conn.close()
+    sync_alert_times()
+    return out
 
 
 @app.delete("/api/alert-rules/{rule_id}")
 def api_alert_rule_delete(rule_id: int):
+    # (access.py: the Trinetra team only)
     conn = db()
     try:
         with _db_lock, conn:
@@ -2296,6 +2188,7 @@ def api_alert_rule_delete(rule_id: int):
                 raise HTTPException(404, "Alert rule not found")
     finally:
         conn.close()
+    sync_alert_times()
     return {"ok": True}
 
 
@@ -2391,7 +2284,7 @@ def api_home():
         today = {k: 0 for k in MAIN_KEYS}
         for rid, n in conn.execute(f"SELECT rule_id, COUNT(*) FROM alerts WHERE triggered_at>=? AND {_SEV}='critical' GROUP BY rule_id", (since,)):
             k = keys.get(rid)
-            k = "throw" if k == "landed" else k
+            k = {"landed": "throw", "unattended_near": "unattended"}.get(k, k)
             if k in today:
                 today[k] += n
         rows = conn.execute(f"SELECT * FROM alerts WHERE acknowledged=0 AND {_SEV}='critical' ORDER BY id DESC LIMIT 6").fetchall()

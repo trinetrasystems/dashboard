@@ -112,19 +112,7 @@ async function getBadgeHistory(badge, limit = 50) {
   return await apiGet(`/api/badges/${encodeURIComponent(badge)}/history?limit=${limit}`);
 }
 
-async function getVisits(filters = {}) {
-  const params = new URLSearchParams();
-  if (filters.badge)  params.set('badge',  filters.badge);
-  if (filters.status) params.set('status', filters.status);
-  if (filters.date)   params.set('date',   filters.date);
-  if (filters.limit)  params.set('limit',  filters.limit);
-  const q = params.toString();
-  return await apiGet(`/api/visits${q ? '?' + q : ''}`);
-}
 
-async function getVisitTimeline(visitId) {
-  return await apiGet(`/api/visits/${visitId}/timeline`);
-}
 
 async function getBadgeSessions(badge, limit = 20) {
   return await apiGet(`/api/badges/${encodeURIComponent(badge)}/sessions?limit=${limit}`);
@@ -134,17 +122,8 @@ async function getSessionDetections(sessionId) {
   return await apiGet(`/api/sessions/${sessionId}/detections`);
 }
 
-async function getWhitelist() {
-  return await apiGet('/api/whitelist');
-}
 
-async function addWhitelist(badge, reason) {
-  return await apiPost('/api/whitelist', { badge, reason });
-}
 
-async function removeWhitelist(badge) {
-  return await apiDelete(`/api/whitelist/${encodeURIComponent(badge)}`);
-}
 
 /* ─── Perimeter: zone rules + alert log ─── */
 /* Aggregates over the WHOLE filter set — the Logs table is paged, so its

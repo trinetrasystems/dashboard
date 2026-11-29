@@ -1,34 +1,41 @@
 /* Live (home) page: open main alerts · today · cameras — on the Workplace Analytics design (wa.css) */
 .home-now { padding: 0; overflow: hidden; margin-bottom: 16px; }
 .home-now.quiet { border: 1px solid var(--green-border, var(--border)); }
-.home-now.alarm { border: 2px solid var(--red); }
+.home-now.alarm { border: 2px solid var(--red); animation: hn-alarm 1.2s ease-in-out infinite; }
+/* an open main alert blinks gently: the red border glows and the red header brightens, about once a second (the user,
+   29 Nov 2026: eye-catching); still for people who ask for less motion */
+.home-now.alarm .hn-head { animation: hn-alarm-head 1.2s ease-in-out infinite; }
+@keyframes hn-alarm { 0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); border-color: var(--red); }
+                      50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.35), 0 0 22px rgba(239, 68, 68, 0.45); border-color: #ff2d2d; } }
+@keyframes hn-alarm-head { 0%, 100% { background: var(--red-bg); } 50% { background: rgba(239, 68, 68, 0.32); } }
+@media (prefers-reduced-motion: reduce) { .home-now.alarm, .home-now.alarm .hn-head { animation: none; } }
 .hn-quiet { display: flex; align-items: center; gap: 16px; padding: 22px 24px; }
 .hn-dot { width: 18px; height: 18px; border-radius: 50%; background: var(--green); box-shadow: 0 0 12px var(--green); flex: none; }
-.hn-big { font-size: 22px; font-weight: 800; }
+.hn-big { font-size: 25.5px; font-weight: 800; }
 .home-now.alarm .hn-big { color: var(--red); }
-.hn-sub { color: var(--text-muted); font-size: 14px; margin-top: 2px; }
+.hn-sub { color: var(--text-muted); font-size: 16px; margin-top: 2px; }
 .hn-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; background: var(--red-bg); }
 .hn-list { display: flex; flex-direction: column; }
 .hn-item { display: grid; grid-template-columns: 160px 1fr auto; gap: 16px; align-items: center; padding: 14px 20px; border-top: 1px solid var(--border); }
 .hn-pic { padding: 0; border: 0; background: #000; border-radius: 8px; overflow: hidden; cursor: zoom-in; width: 160px; aspect-ratio: 16 / 9; }
 .hn-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.hn-pic.none { display: flex; align-items: center; justify-content: center; color: #9aa; font-size: 12px; cursor: default; }
-.hn-title { font-size: 17px; font-weight: 700; }
-.hn-msg { font-size: 14px; margin-top: 2px; }
-.hn-meta { font-size: 13px; color: var(--text-muted); margin-top: 4px; }
-.hn-more { padding: 12px 20px; border-top: 1px solid var(--border); font-size: 14px; }
+.hn-pic.none { display: flex; align-items: center; justify-content: center; color: #9aa; font-size: 14px; cursor: default; }
+.hn-title { font-size: 19.5px; font-weight: 700; }
+.hn-msg { font-size: 16px; margin-top: 2px; }
+.hn-meta { font-size: 15px; color: var(--text-muted); margin-top: 4px; }
+.hn-more { padding: 12px 20px; border-top: 1px solid var(--border); font-size: 16px; }
 .home-today { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 16px; }
 .ht-item { padding: 16px 18px; text-decoration: none; color: inherit; display: block; }
 .ht-item:hover { border-color: var(--primary); }
-.ht-n { font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.ht-n { font-size: 34.5px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .ht-item.hot .ht-n { color: var(--red); }
-.ht-t { font-size: 14px; font-weight: 600; margin-top: 2px; }
-.ht-s { font-size: 12px; color: var(--text-dim); }
+.ht-t { font-size: 16px; font-weight: 600; margin-top: 2px; }
+.ht-s { font-size: 14px; color: var(--text-dim); }
 .home-cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; padding: 16px; }
 .hc-item { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg); }
 .hc-pic { aspect-ratio: 16 / 9; background: #000; }
 .hc-pic img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
-.hc-none { height: 100%; display: flex; align-items: center; justify-content: center; color: #9aa; font-size: 13px; }
-.hc-cap { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; font-size: 14px; }
+.hc-none { height: 100%; display: flex; align-items: center; justify-content: center; color: #9aa; font-size: 15px; }
+.hc-cap { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; font-size: 16px; }
 @media (max-width: 900px) { .home-today { grid-template-columns: repeat(2, 1fr); } .hn-item { grid-template-columns: 110px 1fr; }
   .hn-item .btn { grid-column: 1 / -1; } .hn-pic { width: 110px; } }

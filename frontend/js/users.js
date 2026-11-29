@@ -135,7 +135,7 @@ function init() {
   $('perm-grid').addEventListener('change', (e) => {
     const v = e.target.value, on = e.target.checked;
     // a "do" permission needs its "see" permission: ticking one ticks the other, unticking the page unticks the action
-    const pair = { manage_alerts: 'live', alert_rules: 'live', export: 'logs', manage_whitelist: 'whitelist' };
+    const pair = { manage_alerts: 'live', alert_rules: 'live', export: 'logs' };
     const box = (k) => document.querySelector(`#perm-grid input[value=${k}]`);
     if (on && pair[v] && box(pair[v])) box(pair[v]).checked = true;
     if (!on) Object.entries(pair).filter(([, page]) => page === v).forEach(([k]) => { if (box(k)) box(k).checked = false; });

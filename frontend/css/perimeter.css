@@ -54,7 +54,7 @@
   gap: 10px;
   color: var(--red);
   font-weight: 700;
-  font-size: 15px;
+  font-size: 17px;
   flex-shrink: 0;
 }
 
@@ -96,20 +96,20 @@
 
 .loiter-item .label {
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text);
 }
 
 .loiter-item .meta {
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-muted);
 }
 
 .loiter-item .duration {
   font-variant-numeric: tabular-nums;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--red);
   padding: 0 4px;
@@ -122,7 +122,7 @@
   color: var(--text);
   border-radius: 6px;
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -153,7 +153,7 @@
   text-align: left;
   padding: 9px 18px;
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-dim);
   font-weight: 500;
   background: var(--surface-2);
@@ -162,7 +162,7 @@
 
 .perimeter tbody td {
   padding: 10px 18px;
-  font-size: 15px;
+  font-size: 17px;
   vertical-align: middle;
   border-bottom: 1px solid var(--border);
 }
@@ -189,7 +189,7 @@
 
 tbody td.mono {
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 /* ─── PILLS & TAGS ─── */
@@ -200,7 +200,7 @@ tbody td.mono {
   padding: 4px 10px;
   border-radius: 6px;
   font-variant-numeric: tabular-nums;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 600;
 }
 
@@ -226,7 +226,7 @@ tbody td.mono {
   padding: 3px 8px;
   border-radius: 4px;
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -259,7 +259,7 @@ tbody td.mono {
   padding: 2px 8px;
   border-radius: 4px;
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -318,7 +318,7 @@ tbody td.mono {
   border-radius: 6px;
   color: var(--text);
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .filter-input:focus,
@@ -336,7 +336,7 @@ tbody td.mono {
 
 .filter-label {
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-dim);
 }
 
@@ -348,7 +348,7 @@ tbody td.mono {
   border: none;
   border-radius: 6px;
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
 }
 
@@ -403,14 +403,14 @@ tbody td.mono {
 }
 
 .modal-overlay .modal-header h2 {
-  font-size: 20px;
+  font-size: 23px;
   font-weight: 600;
   letter-spacing: -0.02em;
 }
 
 .modal-overlay .modal-header .sub {
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: 16px;
   color: var(--text-muted);
 }
 
@@ -422,7 +422,7 @@ tbody td.mono {
   border: 1px solid var(--border);
   border-radius: 8px;
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .modal-overlay .modal-body {
@@ -442,7 +442,7 @@ tbody td.mono {
   padding: 60px 20px;
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
-  font-size: 15px;
+  font-size: 17px;
 }
 
 /* ─── WHITELIST PAGE ─── */
@@ -474,7 +474,7 @@ tbody td.mono {
   border-radius: 6px;
   color: var(--text);
   font-variant-numeric: tabular-nums;
-  font-size: 15px;
+  font-size: 17px;
 }
 
 .admin-input input:focus {
@@ -490,7 +490,7 @@ tbody td.mono {
   border-radius: 6px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .wl-row {
@@ -506,20 +506,20 @@ tbody td.mono {
 
 .wl-row .label {
   font-variant-numeric: tabular-nums;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 600;
 }
 
 .wl-row .reason {
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
   color: var(--text-muted);
   margin-left: 16px;
 }
 
 .wl-row .added {
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-dim);
   margin-right: 12px;
 }
@@ -531,7 +531,7 @@ tbody td.mono {
   border: 1px solid var(--red-border);
   border-radius: 6px;
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
 }
 
@@ -541,14 +541,14 @@ tbody td.mono {
   background: var(--amber-bg);
   border: 1px solid var(--amber-border);
   border-radius: 8px;
-  font-size: 14px;
+  font-size: 16px;
   color: var(--text);
 }
 
 .notice b {
   color: var(--amber);
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
 }
 
 /* ─── MAIN GRID (premises + notifications side by side) ───────────────── */
@@ -610,21 +610,21 @@ tbody td.mono {
 
 .notif-item .title {
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--text);
 }
 
 .notif-item .meta {
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-muted);
   margin-top: 2px;
 }
 
 .notif-time {
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-dim);
   flex-shrink: 0;
 }
@@ -634,7 +634,7 @@ tbody td.mono {
   text-align: center;
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 /* ─── BADGE DETAIL MODAL (image + log history) ────────────────────────── */
@@ -645,7 +645,7 @@ tbody td.mono {
 .modal-log-list-header {
   padding: 10px 24px;
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-dim);
   border-top: 1px solid var(--border);
   background: var(--surface-2);
@@ -693,14 +693,14 @@ tbody td.mono {
 
 .modal-log-item .time {
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: 16px;
   color: var(--text);
   font-weight: 600;
 }
 
 .modal-log-item .meta {
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
   color: var(--text-muted);
   margin-top: 2px;
 }
@@ -713,7 +713,7 @@ tbody td.mono {
   border-radius: 4px;
   background: var(--surface-3);
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-muted);
   border: 1px solid var(--border);
 }
@@ -818,7 +818,7 @@ tbody td.mono {
   background: var(--surface-3);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   display: flex;
   align-items: center;
@@ -830,13 +830,13 @@ tbody td.mono {
 .zone-inside .zone-num { background: var(--green); color: #04251a; }
 
 .zone-name {
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
 .zone-rule {
-  font-size: 14px;
+  font-size: 16px;
   color: var(--text-muted);
   line-height: 1.45;
   flex: 1;
@@ -851,7 +851,7 @@ tbody td.mono {
 
 .zone-count {
   font-variant-numeric: tabular-nums;
-  font-size: 22px;
+  font-size: 25.5px;
   font-weight: 600;
   line-height: 1;
 }
@@ -862,7 +862,7 @@ tbody td.mono {
 
 .zone-unit {
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
   color: var(--text-dim);
   margin-right: auto;
 }
@@ -874,7 +874,7 @@ tbody td.mono {
   padding: 2px 6px;
   border-radius: 4px;
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   vertical-align: middle;
   white-space: nowrap;
@@ -936,7 +936,7 @@ tbody td.mono {
 
 .alert-thumb-none {
   color: var(--text-dim);
-  font-size: 15px;
+  font-size: 17px;
 }
 
 /* ─── RESPONSIVE ─── */
@@ -994,7 +994,7 @@ tbody td.mono {
 .alert-banner .alert-icon {
   width: 36px;
   height: 36px;
-  font-size: 20px;
+  font-size: 23px;
   background: var(--amber);
   color: #1a1200;
 }
@@ -1006,7 +1006,7 @@ tbody td.mono {
 
 .alert-banner-head {
   font-weight: 800;
-  font-size: 17px;
+  font-size: 19.5px;
   color: var(--amber);
 }
 
@@ -1016,7 +1016,7 @@ tbody td.mono {
 
 .alert-banner-sub {
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-muted);
 }
 
@@ -1093,7 +1093,7 @@ tbody td.mono {
   align-items: center;
   justify-content: center;
   color: var(--text-dim);
-  font-size: 15px;
+  font-size: 17px;
 }
 
 .alert-chip-body {
@@ -1105,7 +1105,7 @@ tbody td.mono {
   align-items: center;
   gap: 6px;
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 800;
   color: var(--amber);
   white-space: nowrap;
@@ -1121,7 +1121,7 @@ tbody td.mono {
   border-radius: 4px;
   background: var(--red);
   color: #fff;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 800;
 }
 
@@ -1132,7 +1132,7 @@ tbody td.mono {
 
 .alert-chip-badge {
   font-variant-numeric: tabular-nums;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 800;
   letter-spacing: -0.01em;
   color: var(--text);
@@ -1143,7 +1143,7 @@ tbody td.mono {
 
 .alert-chip-meta {
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text-muted);
 }
@@ -1157,7 +1157,7 @@ tbody td.mono {
   border: 1px solid var(--green-border);
   color: var(--green);
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 800;
   white-space: nowrap;
   transition: background 0.15s ease, color 0.15s ease, transform 0.08s ease;
@@ -1178,7 +1178,7 @@ tbody td.mono {
   color: #fff;
   border: none;
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 800;
   white-space: nowrap;
   transition: transform 0.08s ease, filter 0.15s ease;
@@ -1198,7 +1198,7 @@ tbody td.mono {
   background: var(--surface-3);
   border: 1px solid var(--border-bright);
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
   white-space: nowrap;
   vertical-align: middle;
@@ -1215,7 +1215,7 @@ tbody td.mono {
 
 .count-panel-head {
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-dim);
   margin-bottom: 12px;
 }
@@ -1236,7 +1236,7 @@ tbody td.mono {
 
 .count-box-value {
   font-variant-numeric: tabular-nums;
-  font-size: 30px;
+  font-size: 34.5px;
   font-weight: 700;
   line-height: 1;
   color: var(--amber);
@@ -1244,14 +1244,14 @@ tbody td.mono {
 
 .count-box-label {
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-muted);
   margin-top: 6px;
 }
 
 .count-panel-foot {
   margin-top: 12px;
-  font-size: 13px;
+  font-size: 15px;
   color: var(--text-muted);
 }
 
@@ -1292,7 +1292,7 @@ tbody td.mono {
   border: 1px solid var(--border-bright);
   color: var(--text);
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
@@ -1310,7 +1310,7 @@ tbody td.mono {
 
 .pager-status {
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text-muted);
   padding: 0 8px;
@@ -1332,7 +1332,7 @@ tbody td.mono {
 
 .thumb-none {
   color: var(--text-dim);
-  font-size: 15px;
+  font-size: 17px;
 }
 
 /* ─── ACKNOWLEDGED ALERTS — reviewed, kept for the record ─── */
@@ -1347,7 +1347,7 @@ tbody td.mono {
 .acked-meta {
   margin-top: 4px;
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-dim);
 }
 
@@ -1360,7 +1360,7 @@ tbody td.mono {
   border: 1px solid var(--green-border);
   color: var(--green);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
   white-space: nowrap;
   vertical-align: middle;
@@ -1394,7 +1394,7 @@ tbody td.mono {
   border: 1px solid var(--border-bright);
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 800;
   display: flex;
   align-items: center;
@@ -1456,7 +1456,7 @@ tbody td.mono {
 .group-row-meta {
   margin-top: 4px;
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-muted);
 }
 
@@ -1477,7 +1477,7 @@ tbody td.mono {
 .status-note {
   margin-top: 4px;
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-dim);
 }
 
@@ -1493,24 +1493,24 @@ tbody td.mono {
 .perimeter .card { padding: 16px 18px; margin: 0; overflow: visible; }
 .perimeter .card-header { padding: 0; border: 0; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between;
   gap: 12px; flex-wrap: wrap; min-height: 26px; background: none; }
-.perimeter .card-title { font-size: 18px; font-weight: 600; }
-.perimeter .card-sub { font-size: 14.5px; color: var(--text-dim); }
+.perimeter .card-title { font-size: 20.5px; font-weight: 600; }
+.perimeter .card-sub { font-size: 16.5px; color: var(--text-dim); }
 .perimeter .table-wrap, .perimeter .card > div:has(> table) { overflow-x: auto; }
-.perimeter table { width: 100%; border-collapse: collapse; font-size: 16px; }
-.perimeter thead th { text-align: left; font-weight: 700; font-size: 14.5px; color: var(--text-muted); background: var(--surface-2);
+.perimeter table { width: 100%; border-collapse: collapse; font-size: 18.5px; }
+.perimeter thead th { text-align: left; font-weight: 700; font-size: 16.5px; color: var(--text-muted); background: var(--surface-2);
   padding: 13px 14px; border-bottom: 1px solid var(--border-bright); }
-.perimeter tbody td { padding: 14px; border-bottom: 1px solid var(--border); font-size: 15.5px; }
+.perimeter tbody td { padding: 14px; border-bottom: 1px solid var(--border); font-size: 18px; }
 .perimeter tbody tr:hover td { background: var(--surface-2); }
 .perimeter tbody tr.alert-row td, .perimeter tbody tr.alert-row:hover td { background: var(--red-bg); }
 .perimeter tbody tr.warn-row td, .perimeter tbody tr.warn-row:hover td { background: var(--amber-bg); }
 
 /* KPIs: the WA KPI card (icon tile + label + value) */
 .perimeter .kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }
-.perimeter .kpi-value { font-size: 28px; font-weight: 700; line-height: 1.2; margin: 0; letter-spacing: 0; }
+.perimeter .kpi-value { font-size: 32px; font-weight: 700; line-height: 1.2; margin: 0; letter-spacing: 0; }
 .perimeter .kpi[data-tone="red"] .kpi-value { color: var(--red-ink); }
 .perimeter .kpi[data-tone="amber"] .kpi-value { color: var(--amber-ink); }
-.perimeter .kpi-label { margin: 0; font-size: 14.5px; color: var(--text-muted); font-weight: 500; }
-.perimeter .kpi-delta { font-size: 13.5px; color: var(--text-muted); }
+.perimeter .kpi-label { margin: 0; font-size: 16.5px; color: var(--text-muted); font-weight: 500; }
+.perimeter .kpi-delta { font-size: 15.5px; color: var(--text-muted); }
 .perimeter .kpi-delta.red { color: var(--red-ink); }
 
 /* header pills: WA "At desk now" pill, red / amber for breaches / people outside */
@@ -1520,25 +1520,25 @@ tbody td.mono {
 .live-now.warn { background: var(--amber-bg); border-color: var(--amber); }
 .live-now.warn .dot { background: var(--amber); }
 .live-now.warn b { color: var(--amber-ink); }
-.clock-pill { cursor: default; font-variant-numeric: tabular-nums; font-size: 16px; }
+.clock-pill { cursor: default; font-variant-numeric: tabular-nums; font-size: 18.5px; }
 .clock-pill .ic { color: var(--text-dim); }
 
 /* filters, buttons: WA controls */
 .perimeter .filter-bar { padding: 14px 16px; border-radius: 12px; margin: 0; gap: 10px; }
 .perimeter .filter-input, .perimeter .filter-select { height: 42px; padding: 0 12px; border-radius: 8px; background: var(--surface);
-  border: 1px solid var(--border); font-size: 15px; color: var(--text); }
+  border: 1px solid var(--border); font-size: 17px; color: var(--text); }
 .perimeter .filter-input:focus, .perimeter .filter-select:focus { outline: 2px solid var(--primary-bg); border-color: var(--primary); }
-.perimeter .filter-label { font-size: 14px; font-weight: 600; color: var(--text-muted); }
-.perimeter .export-btn { height: 42px; padding: 0 14px; border-radius: 8px; background: var(--primary); font-size: 15px; font-weight: 600; }
+.perimeter .filter-label { font-size: 16px; font-weight: 600; color: var(--text-muted); }
+.perimeter .export-btn { height: 42px; padding: 0 14px; border-radius: 8px; background: var(--primary); font-size: 17px; font-weight: 600; }
 .perimeter .ack-btn, .perimeter .ack-btn-sm, .perimeter .ack-btn-lg, .perimeter .ack-all-btn { border-radius: 8px; font-weight: 600; }
 
 /* image viewer (perimeter detections) — a WA dialog */
 .modal-overlay { background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(4px); z-index: 70; }
 .modal-overlay .modal { max-width: 860px; border-radius: 14px; border: 1px solid var(--border); box-shadow: var(--shadow-lg); padding: 0; gap: 0; display: block; }
 .modal-overlay .modal-header { padding: 16px 20px; }
-.modal-overlay .modal-header h2 { font-size: 18px; font-weight: 600; }
-.modal-overlay .modal-header .sub { font-size: 14px; color: var(--text-dim); }
-.modal-overlay .modal-close { border-radius: 8px; height: 38px; padding: 0 14px; font-weight: 600; font-size: 14px; }
+.modal-overlay .modal-header h2 { font-size: 20.5px; font-weight: 600; }
+.modal-overlay .modal-header .sub { font-size: 16px; color: var(--text-dim); }
+.modal-overlay .modal-close { border-radius: 8px; height: 38px; padding: 0 14px; font-weight: 600; font-size: 16px; }
 
 /* the pager of the detection tables: WA pager buttons */
 .perimeter .pager-btn { min-width: 36px; height: 36px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
