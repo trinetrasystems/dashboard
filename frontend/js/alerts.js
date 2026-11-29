@@ -11,25 +11,23 @@ const TYPE = { presence: 'In the region', dwell: 'Stays in the region', count: '
 const WHO = { person: 'a person', object: 'an object', any: 'a person or an object' };
 const alPager = pager('al-pager', () => loadHistory());
 const rulePager = pager('rule-pager', () => renderRules());
-let ZE = null;
 
 function fmtTs(iso) {
   const d = new Date(iso.endsWith('Z') ? iso : iso + 'Z');
   return `${fmtDay(d)} · ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
-const sevTag = (s) => s === 'critical' ? '<span class="tag bad">Critical</span>' : '<span class="tag warn">Warning</span>';
+const sevTag = (s) => s === 'critical' ? '<span class="tag bad">Main</span>' : '<span class="tag">Minor</span>';
 
 /* ════════ tabs ════════ */
 function showTab(t) {
-  if (['regions', 'speaker'].includes(t) && !can('alert_rules')) t = 'history';
+  if (t === 'speaker' && !can('alert_rules')) t = 'history';
   S.tab = t;
   document.querySelectorAll('#al-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
-  ['history', 'rules', 'regions', 'speaker'].forEach(x => { $(`tab-${x}`).hidden = x !== t; });
+  ['history', 'rules', 'speaker'].forEach(x => { $(`tab-${x}`).hidden = x !== t; });
   document.querySelectorAll('#date-pill, #range-seg').forEach(e => { e.style.visibility = t === 'history' ? '' : 'hidden'; });
   const s = document.querySelector('.page-head .search'); if (s) s.hidden = t !== 'history';
   history.replaceState(null, '', `${location.search}#${t}`);
   if (t === 'rules') loadRules();
-  if (t === 'regions') openRegions();
   clearInterval(SPK.timer);
   if (t === 'speaker') { loadSpeaker(); SPK.timer = setInterval(loadSpeaker, 3000); }
 }
@@ -53,7 +51,7 @@ async function loadHistory() {
   sel.value = d.cameras.includes(cur) ? cur : '';
   const ack = can('manage_alerts'), fa = can('admin');
   $('fa-count').textContent = d.false_alarms || 0;
-  $('al-body').innerHTML = d.items.length ? d.items.map(a => `<tr class="${a.false_alarm ? 'row-fa' : a.acked ? '' : (a.severity === 'critical' ? 'row-crit' : 'row-warn')}">
+  $('al-body').innerHTML = d.items.length ? d.items.map(a => `<tr class="${a.false_alarm ? 'row-fa' : a.acked || a.severity !== 'critical' ? '' : 'row-crit'}">
       <td class="nowrap">${fmtTs(a.triggered_at)}</td>
       <td><div class="who-name">${escapeHtml(a.rule_name)}</div>${sevTag(a.severity)}</td>
       <td>${escapeHtml(a.message)}${a.badge && a.kind !== 'offline' ? `<div class="emp-cell-sub">${escapeHtml(a.badge)}</div>` : ''}</td>
@@ -146,10 +144,52 @@ function activeText(r) {
   const days = r.days.length === 7 ? 'every day' : r.days.length === 5 && r.days.every(d => d < 5) ? 'Mon–Fri' : r.days.map(d => DAYS[d]).join(', ');
   return `${days} · ${r.start ? `${r.start}–${r.end}` : 'all day'}`;
 }
-function renderRules() {
+/* the built-in alerts (rule.key from the server) as plain switches; the loitering / left-outside minutes as one box */
+const MAIN = [
+  { key: 'throw', also: ['landed'], title: 'Person throws something over the wall',
+    help: 'A throw over the wall, with a person seen near the wall just before or after it. If the object lands in a landing zone, the same alert says where.' },
+  { key: 'unattended', title: 'Unattended object',
+    help: 'A new object (bag, packet…) lies in a landing zone for 30 seconds with nobody next to it.' },
+  { key: 'loiter', title: 'Person loitering outside the wall', minutes: true,
+    help: 'A person stays outside the wall (beyond the perimeter line) for longer than the minutes you set.' },
+  { key: 'climb', title: 'Person climbing over the wall',
+    help: 'A person crosses the perimeter line from outside to inside, or is seen in a no-go area (e.g. on top of the wall).' },
+];
+const MINOR = [
+  { key: 'left_outside', title: 'Object left outside the wall', minutes: true, help: 'An object (bag, vehicle…) stays outside the wall for longer than the minutes you set.' },
+  { key: 'offline', title: 'Camera offline', help: 'A camera sends no video for 5 minutes.' },
+];
+function settingRow(m, edit) {
+  const r = S.rules.find(x => x.key === m.key);
+  if (!r) return '';
+  return `<div class="as-item${r.enabled ? '' : ' off'}" data-key="${m.key}">
+      <label class="as-switch"><input type="checkbox" data-skey="${m.key}" ${r.enabled ? 'checked' : ''} ${edit ? '' : 'disabled'}><span class="as-track"></span></label>
+      <div class="as-text"><div class="as-title">${escapeHtml(m.title)}</div><div class="as-help">${escapeHtml(m.help)}</div></div>
+      ${m.minutes ? `<label class="as-min">after <input type="number" min="1" max="1440" value="${r.minutes}" data-mkey="${m.key}" ${edit ? '' : 'disabled'}> min</label>` : ''}
+      <div class="as-last">${r.last_alert ? `last: ${fmtTs(r.last_alert)}` : 'no alert yet'}</div>
+    </div>`;
+}
+function renderSettings() {
   const edit = can('alert_rules');
-  $('rule-count').textContent = S.rules.length;
-  const rows = rulePager.slice(S.rules);
+  $('as-main').innerHTML = MAIN.map(m => settingRow(m, edit)).join('') || '<div class="empty">—</div>';
+  $('as-minor').innerHTML = MINOR.map(m => settingRow(m, edit)).join('') || '<div class="empty">—</div>';
+  $('rules-custom').hidden = !can('support');
+}
+async function setRule(key, patch) {
+  const m = [...MAIN, ...MINOR].find(x => x.key === key);
+  const rules = S.rules.filter(x => x.key === key || (m.also || []).includes(x.key));
+  try {
+    for (const r of rules) await apiPut(`/api/alert-rules/${r.id}`, { ...r, ...patch });
+    toast(patch.minutes ? `${m.title}: after ${patch.minutes} min` : `${m.title}: ${patch.enabled ? 'on' : 'off'}`);
+  } catch (e) { toast(e.message); }
+  loadRules();
+}
+function renderRules() {
+  renderSettings();
+  const edit = can('alert_rules');
+  const custom = S.rules.filter(r => !r.key);
+  $('rule-count').textContent = custom.length;
+  const rows = rulePager.slice(custom);
   $('rule-body').innerHTML = rows.length ? rows.map(r => `<tr class="${r.enabled ? '' : 'disabled-row'}">
       <td><label class="as-switch" title="${r.enabled ? 'On' : 'Off'}"><input type="checkbox" data-toggle="${r.id}" ${r.enabled ? 'checked' : ''} ${edit ? '' : 'disabled'}><span class="as-track"></span></label></td>
       <td><div class="who-name">${escapeHtml(r.name)}</div><div class="emp-cell-sub">${TYPE[r.type]}${r.sound ? ' · sound' : ''}</div></td>
@@ -161,7 +201,7 @@ function renderRules() {
       <td class="nowrap">${r.last_alert ? fmtTs(r.last_alert) : '<span class="muted">never</span>'}</td>
       <td class="row-actions">${edit ? `<button class="btn sm" data-edit="${r.id}">${icon('pencil')}Edit</button>
         <button class="icon-btn sm" data-del="${r.id}" aria-label="Delete rule" title="Delete rule">${icon('trash')}</button>` : ''}</td>
-    </tr>`).join('') : `<tr><td colspan="8" class="empty">No alert rules — nothing raises an alert. ${edit ? 'Create one with “New rule”.' : ''}</td></tr>`;
+    </tr>`).join('') : `<tr><td colspan="8" class="empty">No custom rules — the alerts above are enough for most sites.</td></tr>`;
 }
 
 function regionOptions(sel) {
@@ -211,7 +251,7 @@ function syncForm() {
     : b.type === 'dwell' ? `${WHO[b.target]} stays in ${reg} for ${b.minutes} min (short gaps up to ${b.gap} s in the tracking do not restart the count)`
     : b.type === 'count' ? `${b.count} or more (${WHO[b.target].replace('a ', '').replace('an ', '')}) are in ${reg} at once`
     : `a camera has no video for ${b.minutes} min`;
-  $('rule-preview').innerHTML = `<b>${b.severity === 'critical' ? 'Critical' : 'Warning'} alert</b> when ${escapeHtml(what)}, ${escapeHtml(cams)}, ${escapeHtml(days)}, ${escapeHtml(hours)}.`
+  $('rule-preview').innerHTML = `<b>${b.severity === 'critical' ? 'Main (loud)' : 'Minor (quiet)'} alert</b> when ${escapeHtml(what)}, ${escapeHtml(cams)}, ${escapeHtml(days)}, ${escapeHtml(hours)}.`
     + (['presence', 'dwell'].includes(b.type) ? ` ${b.repeat ? `Repeats every ${b.repeat} min while it lasts.` : 'Once per presence.'}` : '')
     + (b.cooldown ? ` Then quiet for ${b.cooldown} min.` : '');
 }
@@ -237,18 +277,6 @@ async function deleteRule(id) {
   try { await apiDelete(`/api/alert-rules/${r.id}`); toast(`${r.name} deleted`); loadRules(); } catch (e) { toast(e.message); }
 }
 
-/* ════════ regions ════════ */
-async function openRegions() {
-  let cams = [];
-  try { cams = (await apiGet('/api/regions')).cameras.map(c => c.name); } catch (e) { toast(e.message); }
-  if (!ZE) ZE = ZoneEditor($('zone-editor'), {
-    zoneUrl: (cam) => `/api/regions/${encodeURIComponent(cam)}/zone`,
-    frameUrl: (cam, refresh) => `/api/regions/${encodeURIComponent(cam)}/frame?refresh=${refresh ? 1 : 0}`,
-    onSaved: () => loadRules(),
-  });
-  ZE.setCameras(cams); ZE.open(ZE.camera);
-}
-
 /* ════════ the Bluetooth speaker (the host agent on the Jetson does the Bluetooth; see backend/speaker.py) ════════ */
 const SPK = { timer: null, d: null, busy: false };
 const ago = (t) => { if (!t) return ''; const s = Math.max(0, Math.round(Date.now() / 1000 - t));
@@ -269,7 +297,6 @@ function renderSpeaker() {
        st.error ? `<span class="tag bad">${escapeHtml(st.error)}</span>` : ''].join('');
   if (!SPK.busy) {
     $('spk-enabled').checked = c.enabled;
-    document.querySelectorAll('#spk-sev button').forEach(b => b.classList.toggle('active', b.dataset.v === c.severities));
     $('spk-repeat').value = String(c.repeat_s);
   }
   $('spk-device').innerHTML = c.device
@@ -330,9 +357,13 @@ onReady(() => {
   });
   $('rule-body').addEventListener('change', (e) => { const t = e.target.closest('[data-toggle]'); if (t) toggleRule(t.dataset.toggle, t.checked); });
   $('rule-form').addEventListener('submit', saveRule);
+  $('tab-rules').addEventListener('change', (e) => {
+    const t = e.target.closest('[data-skey]'); if (t) return setRule(t.dataset.skey, { enabled: t.checked });
+    const n = e.target.closest('[data-mkey]');
+    if (n) { const v = Math.round(Number(n.value)); if (v >= 1 && v <= 1440) setRule(n.dataset.mkey, { minutes: v }); else { toast('Minutes: 1 to 1440'); loadRules(); } }
+  });
   // speaker
   $('spk-enabled').addEventListener('change', (e) => speakerSave({ enabled: e.target.checked }));
-  document.querySelectorAll('#spk-sev button').forEach(b => b.addEventListener('click', () => speakerSave({ severities: b.dataset.v })));
   $('spk-repeat').addEventListener('change', (e) => speakerSave({ repeat_s: Number(e.target.value) }));
   $('spk-test').addEventListener('click', () => speakerJob('/api/speaker/test', { severity: 'critical' }, 'Test beep sent to the speaker'));
   $('spk-scan').addEventListener('click', () => speakerJob('/api/speaker/scan', {}, 'Searching for speakers (12 s)…'));
@@ -357,5 +388,5 @@ onReady(() => {
   loadRules();
   initRangeControl((st) => { S.range = st; alPager.reset(); loadHistory(); });
   const t = location.hash.slice(1);
-  showTab(['history', 'rules', 'regions', 'speaker'].includes(t) ? t : 'history');
+  showTab(['history', 'rules', 'speaker'].includes(t) ? t : 'history');
 });

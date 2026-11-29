@@ -76,7 +76,7 @@ function openModal(u) {
   f.name.value = u?.name || '';
   f.active.checked = u ? u.active : true;
   f.password.required = !u;
-  permChecks(u ? u.permissions : ['live', 'logs']);
+  permChecks(u ? u.permissions : ['live', 'manage_alerts']);
   $('user-result').textContent = '';
   $('user-modal').hidden = false;
   (u ? f.name : f.username).focus();
@@ -132,13 +132,13 @@ function init() {
   });
   $('perm-all').addEventListener('click', () => document.querySelectorAll('#perm-grid input').forEach(x => { x.checked = true; }));
   $('perm-none').addEventListener('click', () => document.querySelectorAll('#perm-grid input').forEach(x => { x.checked = false; }));
-  // Editing desks / acknowledging alerts implies seeing those pages
   $('perm-grid').addEventListener('change', (e) => {
     const v = e.target.value, on = e.target.checked;
-    const pair = { manage_alerts: 'live', export: 'logs' };
-    if (on && pair[v]) document.querySelector(`#perm-grid input[value=${pair[v]}]`).checked = true;
-    const rev = Object.entries(pair).find(([, page]) => page === v);
-    if (!on && rev) document.querySelector(`#perm-grid input[value=${rev[0]}]`).checked = false;
+    // a "do" permission needs its "see" permission: ticking one ticks the other, unticking the page unticks the action
+    const pair = { manage_alerts: 'live', alert_rules: 'live', export: 'logs', manage_whitelist: 'whitelist' };
+    const box = (k) => document.querySelector(`#perm-grid input[value=${k}]`);
+    if (on && pair[v] && box(pair[v])) box(pair[v]).checked = true;
+    if (!on) Object.entries(pair).filter(([, page]) => page === v).forEach(([k]) => { if (box(k)) box(k).checked = false; });
   });
   $('user-form').addEventListener('submit', save);
   $('user-close').addEventListener('click', closeModal);

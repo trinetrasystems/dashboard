@@ -101,7 +101,7 @@ def request(job: str, **kw) -> bool:
 
 def wants(alert: dict, cfg: dict) -> bool:
     return bool(cfg["enabled"] and cfg["device"] and alert.get("sound")
-                and (cfg["severities"] == "all" or alert.get("severity") == "critical"))
+                and alert.get("severity") == "critical")          # main alerts only (minor ones never sound)
 
 
 def on_alert(alert: dict):
@@ -122,7 +122,7 @@ def repeat_tick(open_alerts) -> bool:
     cfg = load()
     if not cfg["enabled"] or not cfg["repeat_s"] or not cfg["device"]:
         return False
-    mine = [sev for sev, sound in open_alerts if sound and (cfg["severities"] == "all" or sev == "critical")]
+    mine = [sev for sev, sound in open_alerts if sound and sev == "critical"]
     now = time.monotonic()
     if not mine or now - _last_repeat < cfg["repeat_s"]:
         return False

@@ -2361,18 +2361,61 @@ def api_alerts(date_from: Optional[str] = None, date_to: Optional[str] = None, s
             "false_alarms": false_alarms}
 
 
+_SEV = "COALESCE(severity, CASE WHEN kind='breach' THEN 'critical' ELSE 'warning' END)"
+
+
 @app.get("/api/alerts/live")
 def api_alerts_live():
-    """the open (unacknowledged) alerts for the flashing strip on every page: how many, the newest few"""
+    """the open MAIN alerts (critical) for the flashing strip and the beep on every page; minor ones (warning) are only
+    counted — they never flash or beep (the user's choice, 28 Nov 2026)"""
     conn = db()
     try:
-        n = conn.execute("SELECT COUNT(*), SUM(COALESCE(severity, CASE WHEN kind='breach' THEN 'critical' ELSE 'warning' END)='critical') "
-                         "FROM alerts WHERE acknowledged=0").fetchone()
-        rows = conn.execute("SELECT * FROM alerts WHERE acknowledged=0 ORDER BY id DESC LIMIT 5").fetchall()
+        n = conn.execute(f"SELECT SUM({_SEV}='critical'), SUM({_SEV}!='critical') FROM alerts WHERE acknowledged=0").fetchone()
+        rows = conn.execute(f"SELECT * FROM alerts WHERE acknowledged=0 AND {_SEV}='critical' ORDER BY id DESC LIMIT 5").fetchall()
     finally:
         conn.close()
     archive = Path(config.ARCHIVE_DIR)
-    return {"open": n[0] or 0, "critical": n[1] or 0, "latest": [_alert_out(r, archive) for r in rows]}
+    return {"open": n[0] or 0, "critical": n[0] or 0, "minor": n[1] or 0, "latest": [_alert_out(r, archive) for r in rows]}
+
+
+MAIN_KEYS = ("throw", "unattended", "loiter", "climb")
+
+
+@app.get("/api/home")
+def api_home():
+    """the Live page in one call: open main alerts (newest 6), today's main alerts by kind, open minor alerts, cameras"""
+    since = _utc_bounds(datetime.now().date())[0]
+    conn = db()
+    try:
+        keys = {r["id"]: alert_rules.rule_key(dict(r)) for r in conn.execute("SELECT id, region, type, target FROM alert_rules")}
+        today = {k: 0 for k in MAIN_KEYS}
+        for rid, n in conn.execute(f"SELECT rule_id, COUNT(*) FROM alerts WHERE triggered_at>=? AND {_SEV}='critical' GROUP BY rule_id", (since,)):
+            k = keys.get(rid)
+            k = "throw" if k == "landed" else k
+            if k in today:
+                today[k] += n
+        rows = conn.execute(f"SELECT * FROM alerts WHERE acknowledged=0 AND {_SEV}='critical' ORDER BY id DESC LIMIT 6").fetchall()
+        n_open = conn.execute(f"SELECT COUNT(*) FROM alerts WHERE acknowledged=0 AND {_SEV}='critical'").fetchone()[0]
+        minor = conn.execute(f"SELECT COUNT(*) FROM alerts WHERE acknowledged=0 AND {_SEV}!='critical'").fetchone()[0]
+    finally:
+        conn.close()
+    archive = Path(config.ARCHIVE_DIR)
+    state = (ds_control.read_json(ds_control.STATE, {}) or {}) if ds_control.pid_alive() else {}
+    online = {x.get("name"): bool(x.get("online")) for x in state.get("streams") or []}
+    cams = [{"name": c["name"], "online": online.get(c["name"], False),
+             "picture": (ds_control.SNAPS / f"{c['name']}.jpg").is_file() and online.get(c["name"], False)}
+            for c in ds_control.load_config()["streams"] if c.get("enabled")]
+    return {"open": n_open, "alerts": [_alert_out(r, archive) for r in rows], "today": today, "minor_open": minor,
+            "running": bool(state), "cameras": cams}
+
+
+@app.get("/api/cameras/{cam}/picture")
+def api_camera_picture(cam: str):
+    """a camera's latest picture with what is detected drawn on it (the pipeline renews it every 2 s)"""
+    p = ds_control.SNAPS / f"{cam}.jpg"
+    if not ds_control.CAM_RE.match(cam) or not p.is_file():
+        raise HTTPException(404, "No picture: the camera is offline or the pipeline is not running")
+    return FileResponse(p, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/alerts/ack-all")

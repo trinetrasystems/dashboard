@@ -284,6 +284,7 @@ def write_sampling():
         m = _read(cap / "capture.json", {}) or {}
         if m.get("kind") == "normal" and m.get("state") == "recording" and not (cap / "STOP").exists():
             jobs.append({"id": cap.name, "dir": str(cap), "cameras": m["cameras"], "every_s": m["every_s"], "until": m["end"]})
+    jobs += hand_jobs()                               # "Take one now" on the DeepStream page
     text = json.dumps({"captures": jobs}, indent=1)
     if text == _SAMPLING_LAST["text"] and ds_control.SAMPLING.exists() == bool(jobs):
         return
@@ -363,6 +364,13 @@ def summary(cap: Path) -> dict:
     normal = None
     if kind == "normal":
         ns = _normal_state(cap)
+        if m.get("hand") or m.get("state") not in ("recording", "scheduled"):   # over: counted from its files
+            old, ns = ns, {}                          # (frames can be removed on the DeepStream page)
+            for f in _frame_files(cap):
+                v = ns.setdefault(f.parent.name, {"kept": 0, "day": 0, "night": 0,
+                                                  "skipped": (old.get(f.parent.name) or {}).get("skipped", 0)})
+                v["kept"] += 1
+                v["night" if f.stem.endswith("_night") else "day"] += 1
         normal = {"every_s": m.get("every_s"), "cameras": {c: ns.get(c) or {} for c in m.get("cameras", [])},
                   "kept": sum((v or {}).get("kept", 0) for v in ns.values()),
                   "pipeline": bool(ds_control.pid_alive()), "updated": (_read(cap / "sample.state.json") or {}).get("updated")}
@@ -744,3 +752,242 @@ def api_frame(cid: str, cam: str):
     if not files:
         raise HTTPException(404, "No frames yet")
     return FileResponse(files[len(files) // 2], headers={"Cache-Control": "no-store"})
+
+
+# ─── Normal frames from the DeepStream page's Landing detection card (28 Nov 2026, the user: "make it intuitive") ─────
+# Take one now: the running pipeline saves ONE clean frame of the camera within TAKE_S (the same check as the timed
+# collection: nobody / nothing new in a landing zone; parked vehicles are fine) into one lasting recording "Normal
+# frames taken by hand" (capture.json hand: true, takes = {camera: {asked, until, state, frame}}).
+# See frames: every Normal frame of a camera (all its normal recordings), small pictures; Remove: frames with something
+# in a landing zone that must not count as normal (a bag lying there, a person half hidden) — the memory is built again
+# without them by itself.
+HAND_NAME, TAKE_S, THUMB_W = "Normal frames taken by hand", 90, 480
+
+
+def _hand_cap(create: bool = False) -> Optional[Path]:
+    for cap in _caps():
+        m = _read(cap / "capture.json") or {}
+        if m.get("kind") == "normal" and m.get("hand"):
+            return cap
+    if not create:
+        return None
+    now = _now()
+    cid = now.strftime("%Y%m%d-%H%M%S")
+    while (ROOT / cid).exists():
+        now += timedelta(seconds=1)
+        cid = now.strftime("%Y%m%d-%H%M%S")
+    cap = _mkdir(ROOT / cid)
+    site = os.environ.get("TRINETRA_SITE_NAME") or os.environ.get("CLIENT_NAME") or os.uname().nodename
+    _write(cap / "capture.json", {"id": cid, "kind": "normal", "hand": True, "name": HAND_NAME, "site": site, "cameras": [],
+                                  "state": "recorded", "created": _iso(_now()), "start": _iso(_now()), "takes": {}})
+    _refresh_counts(cap)
+    _log(cap, "made for the frames taken by hand (DeepStream → Landing detection → Take one now)")
+    return cap
+
+
+def _frame_files(cap: Path, cam: Optional[str] = None) -> list:
+    return sorted(f for f in cap.glob(f"frames/{cam or '*'}/*.jpg") if not f.name.startswith("."))
+
+
+def _refresh_counts(cap: Path):
+    """a normal recording's frames changed (taken by hand, removed): its frame count on the Recordings page follows;
+    (a collection still running counts as it goes — nothing to do)"""
+    if (_read(cap / "capture.json") or {}).get("state") in ("recording", "scheduled"):
+        return
+    files = _frame_files(cap)
+    fr = _read(cap / "frames.json") or {}
+    run = fr.get("run") or uuid.uuid4().hex[:12]
+    if fr.get("run") != run or fr.get("state") != "done":
+        _write(cap / "frames.json", {**fr, "run": run, "kind": "normal", "state": "done", "attempts": 0,
+                                     "asked": fr.get("asked") or _iso(_now()), "by": fr.get("by") or "the pipeline"})
+    fs = _read(cap / "frames.state.json") or {}
+    _write(cap / "frames.state.json", {**fs, "run": run, "state": "done", "kept": len(files), "skipped": fs.get("skipped", 0),
+                                       "bytes": sum(f.stat().st_size for f in files), "done": fs.get("done", {}),
+                                       "total": fs.get("total", 0), "ended": fs.get("ended") or _iso(_now())})
+
+
+def _check_takes(hand: Path, now: Optional[datetime] = None) -> dict:
+    """the hand recording's waiting takes: a frame since it was asked → taken; the time over → not taken"""
+    now = now or _now()
+    m = _read(hand / "capture.json") or {}
+    takes, changed = m.get("takes") or {}, False
+    for cam, t in takes.items():
+        if t.get("state") != "waiting":
+            continue
+        since = datetime.fromisoformat(t["asked"]).strftime("%Y%m%d-%H%M%S")
+        new = [f for f in _frame_files(hand, cam) if f.name.split("_")[-2] >= since]
+        if new:
+            t.update(state="taken", frame=f"{hand.name}/{new[-1].name}", mode=new[-1].stem.rsplit("_", 1)[-1])
+            _log(hand, f"{cam}: frame taken by hand ({new[-1].name})")
+            changed = True
+        elif now >= datetime.fromisoformat(t["until"]):
+            t.update(state="not taken")
+            _log(hand, f"{cam}: no frame taken in {TAKE_S} s (a person or object in a landing zone all the time, or the camera offline)")
+            changed = True
+    if changed:
+        _write(hand / "capture.json", m)
+        _refresh_counts(hand)
+        from pipeline import bank as BK
+        for cam, t in takes.items():                  # a memory already built: it takes the new frame in by itself
+            if t.get("state") == "taken" and t.get("frame") and not t.get("scheduled") and \
+                    BK.read_meta(str(ds_control.BANKS), cam, t.get("mode") or "day"):
+                t["scheduled"] = True
+                ds_control.schedule_landing_build(cam, "normal frame(s) taken by hand", 180, force=True)
+        _write(hand / "capture.json", m)
+    return takes
+
+
+def hand_jobs(now: Optional[datetime] = None) -> list:
+    """write_sampling(): the waiting takes as one sampling job (a new id per ask: the pipeline's turn starts at once;
+    every 1 h: one frame per ask)"""
+    with _lock:
+        hand = _hand_cap()
+        if not hand:
+            return []
+        waiting = {c: t for c, t in _check_takes(hand, now).items() if t.get("state") == "waiting"}
+    if not waiting:
+        return []
+    asked = max(t["asked"] for t in waiting.values())
+    return [{"id": "hand-" + re.sub(r"\D", "", asked), "dir": str(hand), "cameras": sorted(waiting),
+             "every_s": 3600, "until": max(t["until"] for t in waiting.values())}]
+
+
+def collecting(cam: str) -> Optional[dict]:
+    """the timed Normal-frames collection running (or planned) for this camera, for the Landing detection card"""
+    for cap in _caps():
+        m = _read(cap / "capture.json") or {}
+        if m.get("kind") == "normal" and not m.get("hand") and m.get("state") in ("recording", "scheduled") \
+                and cam in (m.get("cameras") or []):
+            v = _normal_state(cap).get(cam) or {}
+            return {"id": cap.name, "state": m["state"], "start": m.get("start"), "end": m.get("end"), "every_s": m.get("every_s"),
+                    "minutes": m.get("minutes"), "cameras": m.get("cameras"), "kept": v.get("kept", 0), "skipped": v.get("skipped", 0),
+                    "last": v.get("last")}
+    return None
+
+
+def take_state(cam: str) -> Optional[dict]:
+    hand = _hand_cap()
+    return ((_read(hand / "capture.json") or {}).get("takes") or {}).get(cam) if hand else None
+
+
+def _frame_path(cam: str, fid: str) -> Path:
+    from pipeline import bank as BK
+    cid, _s, name = str(fid or "").partition("/")
+    mm = BK.FRAME_RE.match(name)
+    if not ID_RE.match(cid) or not mm or mm["cam"] != cam or not ds_control.CAM_RE.match(cam):
+        raise HTTPException(404, "No such frame")
+    p = ROOT / cid / "frames" / cam / name
+    if (_read(ROOT / cid / "capture.json") or {}).get("kind") != "normal" or not p.is_file():
+        raise HTTPException(404, "No such frame")
+    return p
+
+
+@router.post("/api/ds/landing/take")
+async def api_take(request: Request):
+    b = await ds_control._body(request)
+    cam = str(b.get("camera") or "")
+    if cam not in {s["name"] for s in ds_control.load_config()["streams"]}:
+        raise HTTPException(400, "Not a camera on the DeepStream page")
+    if not ds_control.pid_alive():
+        raise HTTPException(409, "The pipeline is not running: start it first (it takes the picture)")
+    if _free_gb() < START_MIN_GB:
+        raise HTTPException(409, f"Only {_free_gb():.0f} GB free on the disk")
+    with _lock:
+        hand = _hand_cap(create=True)
+        m = _read(hand / "capture.json") or {}
+        t = (m.get("takes") or {}).get(cam) or {}
+        if t.get("state") == "waiting" and _now() < datetime.fromisoformat(t["until"]):
+            raise HTTPException(409, "A frame of this camera is being taken already")
+        now = _now()
+        m.setdefault("takes", {})[cam] = {"asked": _iso(now), "until": _iso(now + timedelta(seconds=TAKE_S)),
+                                          "state": "waiting", "by": _by(request)}
+        if cam not in m.setdefault("cameras", []):
+            m["cameras"].append(cam)
+        _write(hand / "capture.json", m)
+        _log(hand, f"{cam}: take one frame now (by {_by(request)})")
+    write_sampling()                                  # the pipeline picks it up within a few seconds
+    request.state.audit_target = cam
+    return {"camera": cam, **m["takes"][cam], "wait_s": TAKE_S}
+
+
+@router.get("/api/ds/landing/take")
+def api_take_state(camera: str):
+    hand = _hand_cap()
+    with _lock:
+        t = (_check_takes(hand) if hand else {}).get(camera)
+    if not t:
+        raise HTTPException(404, "No frame asked for this camera")
+    return {"camera": camera, **t}
+
+
+@router.get("/api/ds/landing/frames")
+def api_landing_frames(camera: str, mode: str = "", offset: int = 0, limit: int = 60):
+    """a camera's Normal frames, newest first: {total, day, night, frames: [{id, ts, mode, source}]}"""
+    from pipeline import bank as BK
+    if not ds_control.CAM_RE.match(camera or ""):
+        raise HTTPException(404, "No such camera")
+    names = {}
+    allf = BK.normal_frames(str(ROOT), camera)
+    out = []
+    for f in reversed(allf):
+        if mode in ("day", "night") and f["mode"] != mode:
+            continue
+        p = Path(f["path"])
+        cid = p.parent.parent.parent.name
+        if cid not in names:
+            cm = _read(ROOT / cid / "capture.json") or {}
+            names[cid] = "taken by hand" if cm.get("hand") else (cm.get("name") or f"collection {cid}")
+        out.append({"id": f"{cid}/{p.name}", "ts": f["ts"], "mode": f["mode"], "source": names[cid]})
+    offset, limit = max(0, int(offset)), max(1, min(int(limit), 200))
+    return {"camera": camera, "total": len(out), "day": sum(1 for f in allf if f["mode"] == "day"),
+            "night": sum(1 for f in allf if f["mode"] == "night"), "offset": offset, "frames": out[offset:offset + limit]}
+
+
+@router.get("/api/ds/landing/frame")
+def api_landing_frame(camera: str, id: str, full: int = 0):
+    """one Normal frame: small (480 px wide, for the list) or the whole 1920x1080"""
+    from fastapi.responses import Response
+    p = _frame_path(camera, id)
+    if full:
+        return FileResponse(p, headers={"Cache-Control": "private, max-age=86400"})
+    import cv2
+    img = cv2.imread(str(p), cv2.IMREAD_REDUCED_COLOR_4)       # decoded at 1/4 size: fast on the Jetson
+    if img is None:
+        raise HTTPException(404, "No such frame")
+    if img.shape[1] > THUMB_W:
+        img = cv2.resize(img, (THUMB_W, round(img.shape[0] * THUMB_W / img.shape[1])), interpolation=cv2.INTER_AREA)
+    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])
+    return Response(jpg.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.post("/api/ds/landing/frames/remove")
+async def api_landing_frames_remove(request: Request):
+    """Normal frames that must not count as normal → deleted; the memory is built again without them (by itself)"""
+    b = await ds_control._body(request)
+    cam, ids = str(b.get("camera") or ""), b.get("ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 2000:
+        raise HTTPException(400, "Choose the frames to remove")
+    paths = [_frame_path(cam, str(i)) for i in dict.fromkeys(ids)]
+    caps = {p.parent.parent.parent for p in paths}
+    with _lock:
+        for cap in caps:
+            if _sending(cap):
+                raise HTTPException(409, f"Recording {cap.name} is being sent to the laptop: wait until it is sent (or cancel sending)")
+            if (_read(cap / "pack.json") or {}).get("state") == "running":
+                raise HTTPException(409, f"Recording {cap.name} is being packed: wait until it is done")
+        for p in paths:
+            p.unlink(missing_ok=True)
+        for cap in caps:
+            n = sum(1 for p in paths if p.parent.parent.parent == cap)
+            _log(cap, f"{cam}: {n} normal frame(s) removed on the DeepStream page (by {_by(request)})")
+            if (_read(cap / "pack.json") or {}).get("state") == "done":
+                for f in ("pack.json", "pack.state.json"):
+                    (cap / f).unlink(missing_ok=True)
+                shutil.rmtree(cap / "package", ignore_errors=True)
+            _refresh_counts(cap)
+    from pipeline import bank as BK
+    built = bool(BK.read_meta(str(ds_control.BANKS), cam, "day") or BK.read_meta(str(ds_control.BANKS), cam, "night"))
+    if built:                                         # the memory still holds them: built again without them
+        ds_control.schedule_landing_build(cam, f"{len(paths)} normal frame(s) removed", 60, force=True)
+    request.state.audit_target = f"{cam}: {len(paths)} frame(s)"
+    return {"removed": len(paths), "rebuild": built}

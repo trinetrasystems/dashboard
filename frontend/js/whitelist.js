@@ -100,9 +100,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const btn = e.target.closest('button.remove[data-badge]');
     if (btn) onRemove(btn.dataset.badge);
   });
-  // Whitelisting silences alerts: only those who may acknowledge alerts change the list.
+  // Whitelisting silences alerts: only those with "Change whitelist" may add or remove.
   getMe().then(me => {
-    if (!canSee(me, 'manage_alerts')) {
+    if (!canSee(me, 'manage_whitelist')) {
       document.querySelector('.admin-input').style.display = 'none';
       document.getElementById('wl-list').classList.add('read-only');
     }

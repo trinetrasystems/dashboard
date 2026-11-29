@@ -92,3 +92,77 @@
 .ds-class-list .rec-cam-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ds-class-list .rec-cam:has(input:checked) { border-color: var(--primary); background: var(--primary-bg); }
 .ds-class-list .rec-cam input { accent-color: var(--primary); width: 15px; height: 15px; flex: none; }
+
+/* ─── landing detection: the set-up steps, Normal frames (collect, take one now, see / remove) ─── */
+.land-steps { line-height: 1.55; margin: 12px 18px; }
+.land-steps ol { margin: 6px 0 8px 20px; padding: 0; }
+.land-steps li { margin: 2px 0; }
+.nf-line { display: flex; align-items: center; gap: 4px 6px; margin: 3px 0; flex-wrap: wrap; }
+#land-card .details td, #land-card .details th { vertical-align: top; padding-left: 10px; padding-right: 10px; }
+#land-card .details td:nth-child(2) { white-space: normal; min-width: 130px; }
+#land-card .land-now { margin-top: 6px; white-space: normal; max-width: 150px; }
+#land-card td.nf-cell { min-width: 220px; max-width: 290px; white-space: normal; }
+#land-card td.nf-cell .who-sub { white-space: normal; }
+#land-card td.land-memo { white-space: normal; min-width: 150px; max-width: 210px; }
+#land-card .land-acts-in { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+#land-card td.land-acts .who-sub { white-space: normal; max-width: 220px; }
+.nf-cams { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+.nf-cams legend { font-size: 12px; font-weight: 600; color: var(--text-muted); padding: 0 4px; }
+.nf-cams label { flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--text); font-weight: 400; }
+.fr-modal { max-width: 1100px; width: 100%; max-height: calc(100vh - 48px); display: flex; flex-direction: column; }
+.fr-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 0; }
+.fr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); grid-auto-rows: max-content; gap: 10px; overflow-y: auto; flex: 1 1 auto; min-height: 120px; padding-bottom: 6px; }
+.fr-item { position: relative; border: 2px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.fr-item.sel { border-color: var(--red); }
+.fr-item img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; cursor: zoom-in; background: #000; }
+#fr-grid .fr-item label.fr-cap { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 6px; margin: 0; padding: 6px 8px 2px; font-size: 12px; font-weight: 400; color: var(--text-muted); text-align: left; }
+#fr-grid .fr-item .fr-cap input { margin: 0; width: auto; height: auto; flex: none; }
+#fr-grid .fr-item .fr-cap .spacer { flex: 1; }
+.fr-more { text-align: center; padding-top: 8px; }
+.fr-more:has(> [hidden]) { padding: 0; }
+.rec-live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--red); margin-right: 5px; animation: ds-pulse 1.2s infinite; }
+#nf-form .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+/* ─── Add camera: 4 numbered steps, the link built from the camera's details, a picture on test ─── */
+.cam-form { max-width: 720px; }
+.cam-step { display: grid; grid-template-columns: 30px 1fr; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.cam-step:last-of-type { border-bottom: 0; }
+.cam-num { width: 26px; height: 26px; border-radius: 50%; background: var(--primary); color: #fff; font-weight: 700; font-size: 13px;
+  display: flex; align-items: center; justify-content: center; margin-top: 2px; }
+.cam-step-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cam-q { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cam-form small { display: block; font-weight: 400; color: var(--text-dim); margin-top: 3px; line-height: 1.4; }
+.cam-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+.cam-grid .full, .cam-grid .cam-other { grid-column: 1 / -1; }
+.cam-pw { display: flex; gap: 6px; align-items: center; }
+.cam-pw input { flex: 1; min-width: 0; }
+.cam-built { font-size: 12.5px; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); overflow-wrap: anywhere; }
+.cam-built code, .cam-form small code { font-size: 12px; }
+.cam-result { border: 1px dashed var(--border-bright); border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+.cam-result.good { border: 1px solid var(--green-border); background: var(--green-bg); }
+.cam-result.bad { border: 1px solid var(--red-border); background: var(--red-bg); }
+.cam-result img { display: block; width: 100%; max-height: 300px; object-fit: contain; background: #000; border-radius: 6px; margin-top: 8px; }
+.cam-result .cam-r-title { font-weight: 700; }
+.cam-result ul { margin: 6px 0 0 18px; padding: 0; }
+.cam-always { font-size: 13px; color: var(--green-ink, var(--green)); }
+.cam-form label.check { display: flex; flex-direction: row; align-items: flex-start; gap: 8px; }
+.cam-form label.check input { margin-top: 3px; }
+.cam-adv summary { cursor: pointer; font-size: 13px; color: var(--text-muted); }
+.cam-adv[open] { display: flex; flex-direction: column; gap: 10px; }
+.cam-done { font-size: 16px; color: var(--green-ink, var(--green)); padding: 16px 0 8px; }
+.cam-next-list { margin: 8px 0 16px 20px; padding: 0; line-height: 1.6; font-size: 14px; }
+.cam-checklist { margin: 12px 18px; }
+.cam-checklist ol { margin: 4px 0 0 0; padding: 0; list-style: none; display: flex; gap: 6px 18px; flex-wrap: wrap; }
+.cam-checklist li { white-space: nowrap; }
+.cam-checklist .ok { color: var(--green-ink, var(--green)); font-weight: 600; }
+.cam-checklist .todo { color: var(--text-muted); }
+.cam-checklist .now { color: var(--primary); font-weight: 700; }
+@media (max-width: 640px) { .cam-grid { grid-template-columns: 1fr; } }
+.zone-more { margin-left: 4px; }
+.zone-more button { font-size: 13px; color: var(--text-muted); }
+.zone-help { height: auto; min-height: 72px; }
+#zone-help { -webkit-line-clamp: 4; }
+.ds-adv > summary { cursor: pointer; list-style: none; }
+.ds-adv > summary::-webkit-details-marker { display: none; }
+.ds-adv > summary .card-title::before { content: '▸ '; color: var(--text-dim); }
+.ds-adv[open] > summary .card-title::before { content: '▾ '; }

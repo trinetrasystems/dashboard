@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="css/fonts.css">
 <link rel="stylesheet" href="css/wa.css">
 <link rel="stylesheet" href="css/perimeter.css">
+<link rel="stylesheet" href="css/home.css">
 </head>
 <body>
 
@@ -19,12 +20,8 @@
     <header class="page-head">
       <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open menu" data-icon="menu"></button>
       <div class="page-title-wrap">
-        <div class="title-row">
-          <h1 class="page-title">Live</h1>
-          <div class="live-now" id="pill-breaches" hidden></div>
-          <div class="live-now" id="pill-outside" hidden></div>
-        </div>
-        <div class="page-sub">Perimeter breaches and people outside the wall — now</div>
+        <div class="title-row"><h1 class="page-title">Live</h1></div>
+        <div class="page-sub">What needs your attention now, and the cameras</div>
       </div>
       <div class="head-controls">
         <span class="date-pill clock-pill" title="Now"><span data-icon="clock"></span><span id="clock">—</span></span>
@@ -32,156 +29,17 @@
       </div>
     </header>
 
-<!-- Breach banner — only while an unacknowledged perimeter breach is live -->
-<div id="breach-banner" class="alert-banner" style="display: none;">
-  <div class="alert-banner-inner">
-    <div class="alert-banner-title">
-      <div class="alert-icon">!</div>
-      <div>
-        <div class="alert-banner-head" id="banner-head">ACTIVE ALERTS</div>
-        <div class="alert-banner-sub" id="banner-sub">unacknowledged</div>
-      </div>
-      <button class="ack-all-btn" id="ack-all-btn" onclick="ackAllAlerts()" title="Acknowledge every alert shown">✓ ACK ALL</button>
-    </div>
-    <div class="alert-banner-list" id="breach-list"></div>
-  </div>
-</div>
+<!-- 1 · what needs attention: the open MAIN alerts (or "all quiet") -->
+<section class="card home-now" id="home-now"><div class="empty">loading…</div></section>
 
-<div class="container">
+<!-- 2 · today: one count per main alert -->
+<section class="home-today" id="home-today"></section>
 
-  <!-- ═══ KPIs — the two numbers that matter on a perimeter ═══ -->
-  <div class="kpi-row">
-    <div class="kpi" data-tone="red">
-      <div class="kpi-icon"><span data-icon="shield"></span></div>
-      <div><div class="kpi-label">Perimeter Breaches</div>
-        <div class="kpi-value" id="kpi-breach">—</div>
-        <div class="kpi-delta red">instant · alert region</div></div>
-    </div>
-    <div class="kpi" data-tone="amber">
-      <div class="kpi-icon"><span data-icon="walk"></span></div>
-      <div><div class="kpi-label">Early Warnings</div>
-        <div class="kpi-value" id="kpi-warning">—</div>
-        <div class="kpi-delta" id="kpi-warning-sub">dwell, count &amp; offline rules</div></div>
-    </div>
-    <div class="kpi" data-tone="blue">
-      <div class="kpi-icon"><span data-icon="bell"></span></div>
-      <div><div class="kpi-label">Number of Alerts Today</div>
-        <div class="kpi-value" id="kpi-total">—</div>
-        <div class="kpi-delta">every alert rule</div></div>
-    </div>
-  </div>
-  </div>
-
-  <!-- ═══ Zone strip — one camera, three zones, three rules ═══ -->
-  <div class="zone-strip zone-strip-2" id="zone-strip">
-    <div class="zone-card zone-breach">
-      <div class="zone-head">
-        <span class="zone-num">1</span>
-        <span class="zone-name">Perimeter Alert Region</span>
-      </div>
-      <div class="zone-rule" id="zone-breach-rule">Wall top &amp; concertina wire — alerts at once</div>
-      <div class="zone-foot">
-        <span class="zone-count" id="zone-breach-count">—</span>
-        <span class="zone-unit">detections today</span>
-        <span class="zone-tag breach">INSTANT</span>
-      </div>
-    </div>
-    <div class="zone-card zone-outside">
-      <div class="zone-head">
-        <span class="zone-num">2</span>
-        <span class="zone-name">Outside Perimeter</span>
-      </div>
-      <div class="zone-rule" id="zone-outside-rule">Strip beyond the wall — alerts after the dwell threshold</div>
-      <div class="zone-foot">
-        <span class="zone-count" id="zone-outside-count">—</span>
-        <span class="zone-unit">detections today</span>
-        <span class="zone-tag warn">DWELL</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- ═══ Dwell watch + live feed ═══ -->
-  <div class="card">
-      <div class="card-header">
-        <div>
-          <div class="card-title">Today's Detections</div>
-          <div class="card-sub" id="watch-sub">one row per detection · dwell timed against the shortest dwell rule for its class</div>
-        </div>
-        <div class="card-sub">▼ newest first · today only</div>
-      </div>
-      <div class="table-wrap"><table>
-        <thead>
-          <tr>
-            <th>Detection</th><th>Camera</th><th>Time</th>
-            <th>Dwell</th><th>Status</th>
-          </tr>
-        </thead>
-        <tbody id="watch-body">
-          <tr><td colspan="5" style="text-align:center;padding:24px;color:var(--text-dim);">loading…</td></tr>
-        </tbody>
-      </table></div>
-      <div class="pager" id="watch-pager" style="display:none;"></div>
-  </div>
-
-  <!-- ═══ Alert log — every alert, with evidence ═══ -->
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <div class="card-title">Active Alerts</div>
-        <div class="card-sub">unacknowledged · sent to Telegram · click a row for the snapshot</div>
-      </div>
-      <div class="card-sub" id="alertlog-meta">—</div>
-    </div>
-    <div class="table-wrap"><table>
-      <thead>
-        <tr>
-          <th>Snapshot</th><th>Time</th><th>Event</th>
-          <th>Zone</th><th>Detection</th><th>Type</th>
-        </tr>
-      </thead>
-      <tbody id="alertlog-body">
-        <tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-dim);">loading…</td></tr>
-      </tbody>
-    </table></div>
-    <div class="pager" id="alertlog-pager" style="display:none;"></div>
-  </div>
-
-  <!-- ═══ Acknowledged — alerts an operator has already actioned ═══ -->
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <div class="card-title">Acknowledged Alerts</div>
-        <div class="card-sub">handled today · kept here for review · click a row for the snapshot</div>
-      </div>
-      <div class="card-sub" id="ackedlog-meta">—</div>
-    </div>
-    <div class="table-wrap"><table>
-      <thead>
-        <tr>
-          <th>Snapshot</th><th>Time</th><th>Event</th>
-          <th>Zone</th><th>Detection</th><th>Acknowledged</th>
-        </tr>
-      </thead>
-      <tbody id="ackedlog-body">
-        <tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-dim);">loading…</td></tr>
-      </tbody>
-    </table></div>
-    <div class="pager" id="ackedlog-pager" style="display:none;"></div>
-  </div>
-
-  <!-- ═══ Activity chart ═══ -->
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <div class="card-title">Perimeter Activity Today</div>
-        <div class="card-sub">hourly detections · auto-refreshing</div>
-      </div>
-      <div class="card-sub" id="chart-meta">—</div>
-    </div>
-    <div class="chart-container" id="today-chart">—</div>
-  </div>
-
-</div>
+<!-- 3 · the cameras: their latest picture -->
+<section class="card">
+  <div class="card-head"><h2 class="card-title">Cameras</h2><span class="card-hint" id="cams-hint"></span></div>
+  <div class="home-cams" id="home-cams"><div class="empty">loading…</div></div>
+</section>
   </main>
 </div>
 
@@ -190,6 +48,6 @@
 <script src="js/shell.js"></script>
 <script src="js/common.js"></script>
 <script src="js/api.js"></script>
-<script src="js/live.js"></script>
+<script src="js/home.js"></script>
 </body>
 </html>

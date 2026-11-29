@@ -50,7 +50,7 @@ SEVERITIES = ("critical", "warning")
 # the worker takes back what it added for that alert.
 FEEDBACK_LEARN = {"landing": "bank", "unattended": "bank", "anomaly": "bank", "throw": "negatives"}
 NO_FALSE_ALARM_KINDS = ("offline",)                 # a camera without video is a fact, not a detection
-SPECIAL_REGIONS = {"*alert": "any alert region", "*outside": "outside the perimeter line", "*any": "any region or outside",
+SPECIAL_REGIONS = {"*alert": "a no-go area", "*outside": "outside the perimeter line", "*any": "any region or outside",
                    "*near": "any near-wall zone", "*crossed": "crossed the perimeter line",
                    "*thrown": "thrown over the wall", "*thrower": "thrown over the wall, person near",
                    "*landed": "thrown over the wall and landed", "*unattended": "object left (unattended)"}
@@ -113,17 +113,46 @@ LANDING_RULES = [
     {"name": "Unattended object", "type": "presence", "region": "*unattended", "target": "any",
      "severity": "critical", "cooldown": 1},
 ]
+# The user's alert model (28 Nov 2026): 4 MAIN alerts (critical: siren, flashing bar, speaker) and MINOR ones
+# (warning: listed only, no sound). A throw is alerted only with a person near the wall (the pipeline decides), its
+# landing and an object left by it join that one alert.
 DEFAULT_RULES = [
-    {"name": "Perimeter breach", "type": "presence", "region": "*alert", "target": "any", "severity": "critical",
-     "cooldown": 1},
-    {"name": "Person outside the wall", "type": "dwell", "region": "*outside", "target": "person", "minutes": 10,
-     "severity": "warning"},
+    {"name": "Person threw something over the wall", "type": "presence", "region": "*thrower", "target": "any",
+     "severity": "critical", "cooldown": 1},
+    {"name": "Thrown object landed", "type": "presence", "region": "*landed", "target": "any",
+     "severity": "critical", "cooldown": 1},
+    {"name": "Unattended object", "type": "presence", "region": "*unattended", "target": "any",
+     "severity": "critical", "cooldown": 0, "gap": 10},   # each left object is reported once by the landing worker:
+                                                         # no quiet time, and two objects 10 s apart are two alerts
+    {"name": "Person loitering outside the wall", "type": "dwell", "region": "*outside", "target": "person", "minutes": 5,
+     "severity": "critical"},
+    {"name": "Person climbing over the wall", "type": "presence", "region": "*alert", "target": "person",
+     "severity": "critical", "cooldown": 1},
     {"name": "Object left outside the wall", "type": "dwell", "region": "*outside", "target": "object", "minutes": 10,
-     "severity": "warning"},
+     "severity": "warning", "sound": False},
     {"name": "Camera offline", "type": "offline", "minutes": 5, "severity": "warning", "sound": False},
-    THROW_RULE,
-    *LANDING_RULES,
 ]
+# the simple Alert settings page: which built-in alert a rule is (None = a custom rule, Trinetra team)
+def rule_key(r) -> Optional[str]:
+    reg, typ, tgt = r.get("region"), r.get("type"), r.get("target")
+    if typ == "offline":
+        return "offline"
+    return {"*thrower": "throw", "*landed": "landed", "*unattended": "unattended", "*thrown": "throw_alone"}.get(reg) or (
+        "climb" if reg == "*alert" and typ == "presence" else
+        "loiter" if reg == "*outside" and typ == "dwell" and tgt == "person" else
+        "left_outside" if reg == "*outside" and typ == "dwell" and tgt == "object" else None)
+
+
+V2 = {   # key → what the one-time update sets on an existing install (names, levels, minutes of the user's model)
+    "throw": {"name": "Person threw something over the wall", "severity": "critical", "sound": 1},
+    "landed": {"name": "Thrown object landed", "severity": "critical", "sound": 1},
+    "unattended": {"name": "Unattended object", "severity": "critical", "sound": 1, "cooldown": 0, "gap": 10},
+    "loiter": {"name": "Person loitering outside the wall", "severity": "critical", "sound": 1, "minutes": 5},
+    "climb": {"name": "Person climbing over the wall", "severity": "critical", "sound": 1, "target": "person"},
+    "left_outside": {"name": "Object left outside the wall", "severity": "warning", "sound": 0},
+    "offline": {"name": "Camera offline", "severity": "warning", "sound": 0},
+    "throw_alone": {"enabled": 0},                   # a throw with no person: no alert any more
+}
 
 
 def migrate(conn):
@@ -169,13 +198,9 @@ def migrate(conn):
         conn.execute("CREATE TABLE alert_rules_seeded (x)")   # the defaults once: a client who deletes them keeps it so
         conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_throw_seeded (x)")   # a new install has it already
         conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_landing_seeded (x)")
+        conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_v2 (x)")
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='alert_rules_throw_seeded'").fetchone():
-        if not conn.execute("SELECT 1 FROM alert_rules WHERE region='*thrown' LIMIT 1").fetchone():
-            c = check({**THROW_RULE, "enabled": True})
-            conn.execute(f"INSERT INTO alert_rules({', '.join(_q(k) for k in c)}) VALUES({', '.join('?' * len(c))})",
-                         [json.dumps(v) if isinstance(v, list) else v for v in c.values()])
-            print("[migrate] alert rule added: Throw over the wall (warning)")
-        conn.execute("CREATE TABLE alert_rules_throw_seeded (x)")
+        conn.execute("CREATE TABLE alert_rules_throw_seeded (x)")   # (the throw-alone rule is not used any more)
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='alert_rules_landing_seeded'").fetchone():
         for r in LANDING_RULES:
             if not conn.execute("SELECT 1 FROM alert_rules WHERE region=? LIMIT 1", (r["region"],)).fetchone():
@@ -184,6 +209,22 @@ def migrate(conn):
                              [json.dumps(v) if isinstance(v, list) else v for v in c.values()])
                 print(f"[migrate] alert rule added: {r['name']} ({r['severity']})")
         conn.execute("CREATE TABLE alert_rules_landing_seeded (x)")
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='alert_rules_v2'").fetchone():
+        seen = set()                                  # the built-in rules → the user's model, once (the first of each)
+        for row in conn.execute("SELECT id, region, type, target FROM alert_rules ORDER BY id").fetchall():
+            k = rule_key(dict(zip(("id", "region", "type", "target"), row)))
+            if k in V2 and k not in seen:
+                seen.add(k)
+                sets = V2[k]
+                conn.execute(f"UPDATE alert_rules SET {', '.join(_q(c) + '=?' for c in sets)} WHERE id=?", [*sets.values(), row[0]])
+                print(f"[migrate] alert rule {row[0]} → {sets}")
+        for r in DEFAULT_RULES:                       # one missing (deleted before): added
+            if rule_key(r) not in seen:
+                c = check({**r, "enabled": True})
+                conn.execute(f"INSERT INTO alert_rules({', '.join(_q(k) for k in c)}) VALUES({', '.join('?' * len(c))})",
+                             [json.dumps(v) if isinstance(v, list) else v for v in c.values()])
+                print(f"[migrate] alert rule added: {r['name']}")
+        conn.execute("CREATE TABLE alert_rules_v2 (x)")
 
 
 def _q(k):
@@ -253,6 +294,7 @@ def row_out(r) -> dict:
     d["cameras"], d["days"] = json.loads(d["cameras"] or "[]"), json.loads(d["days"] or "[]")
     d["enabled"], d["sound"] = bool(d["enabled"]), bool(d["sound"])
     d["region_label"] = SPECIAL_REGIONS.get(d["region"], d["region"])
+    d["key"] = rule_key(d)
     return d
 
 
@@ -453,14 +495,17 @@ class Engine:
             if not rule.get("repeat") or now_utc - datetime.fromisoformat(prev["triggered_at"]) < timedelta(minutes=rule["repeat"]):
                 return None
         what = self._what(rule, hit)
+        at = "outside the wall" if rule["region"] == "*outside" else f"in {where}"      # plain words for the client
         if rule["region"] in THROW_FAMILY or rule["region"] == "*unattended":
             msg = self._throw_msg(rule, hit)
+        elif rule["region"] == "*alert" and any(o.get("crossed") for o in hit):
+            msg = f"{what} climbed over the wall (crossed the perimeter line)"
         elif rule["type"] == "dwell":
-            msg = f"{what} in {where} for {int(dur // 60)} min {int(dur % 60)} s"
+            msg = f"{what} {at} for {int(dur // 60)} min {int(dur % 60)} s"
         else:
-            msg = f"{what} in {where}" + (f" — still there after {int(dur // 60)} min {int(dur % 60)} s" if prev else "")
-        if rule["region"] in THROW_FAMILY:
-            return self._fuse(conn, rule, camera, image, hit, start, int(dur), msg)
+            msg = f"{what} {at}" + (f" — still there after {int(dur // 60)} min {int(dur % 60)} s" if prev else "")
+        if rule["region"] in THROW_FAMILY or (rule["region"] == "*unattended" and self._throw_alert(conn, camera)):
+            return self._fuse(conn, rule, camera, image, hit, start, int(dur), msg)   # one throw = one alert
         return self._store(conn, rule, camera, image, hit, start, int(dur), msg)
 
     @staticmethod
@@ -475,6 +520,12 @@ class Engine:
         if rule["region"] == "*thrower":
             return f"Object thrown {way} — person near the wall"
         return f"Object thrown {way}"
+
+    @staticmethod
+    def _throw_alert(conn, camera) -> bool:
+        since = (datetime.utcnow() - timedelta(seconds=FUSE_S)).isoformat()
+        return bool(conn.execute("SELECT 1 FROM alerts WHERE camera=? AND kind IN ('throw', 'landing') AND triggered_at>=? "
+                                 "AND rule_id IS NOT NULL LIMIT 1", (camera, since)).fetchone())
 
     def _fuse(self, conn, rule, camera, image, hit, start, dur, msg) -> Optional[dict]:
         """one throw, one alert: a throw alert of this camera within FUSE_S → upgraded when this rule is stronger,

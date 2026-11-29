@@ -185,8 +185,8 @@ const NAV = [
     { icon: 'shield',     label: 'Live',            href: 'index.html',      need: 'live' },
     { icon: 'bell',       label: 'Alerts',          href: 'alerts.html',     need: 'live' },
     { icon: 'line-chart', label: 'Logs & Charts',   href: 'logs.html',       need: 'logs' },
-    { icon: 'route',      label: 'Visits',          href: 'visits.html',     need: 'logs' },
-    { icon: 'check-circle', label: 'Whitelist',     href: 'whitelist.html',  need: 'live' },
+    { icon: 'route',      label: 'Visits',          href: 'visits.html',     need: 'visits' },
+    { icon: 'check-circle', label: 'Whitelist',     href: 'whitelist.html',  need: 'whitelist' },
   ]},
   { section: 'Administration', items: [
     { icon: 'user',       label: 'Users',           href: 'users.html',      need: 'admin' },

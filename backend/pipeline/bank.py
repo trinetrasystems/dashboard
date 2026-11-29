@@ -537,13 +537,25 @@ def remove_feedback(out_root, cam, alert_id) -> bool:
     return gone
 
 
+def _since(frames, mode, built) -> int:
+    """Normal frames of this mode taken after the memory was built (not in it yet)"""
+    try:
+        b = datetime.fromisoformat(str(built)).strftime("%Y%m%d-%H%M%S")
+    except ValueError:
+        return 0
+    return sum(1 for f in frames if f["mode"] == mode and f["ts"] > b)
+
+
 def status(cam, zone, captures_root, out_root, extra_dirs=()) -> dict:
     """what the dashboard shows per camera: zones, normal frames, the memory of each mode and whether it still fits"""
     layout = landing_layout(zone)
     frames = normal_frames(captures_root, cam, extra_dirs)
     out = {"camera": cam, "zones": [{"name": z["name"], "side": z["side"]} for z in layout["zones"]],
            "tiles": len(layout["tiles"]), "frames": {m: sum(1 for f in frames if f["mode"] == m) for m in ("day", "night")},
-           "modes": {}}
+           "span_h": {}, "modes": {}}
+    for mode in ("day", "night"):                     # how long the frames are spread over (hours): light, weather
+        ts = [datetime.strptime(f["ts"], "%Y%m%d-%H%M%S") for f in frames if f["mode"] == mode]
+        out["span_h"][mode] = round((max(ts) - min(ts)).total_seconds() / 3600, 1) if ts else 0
     for mode in ("day", "night"):
         m = read_meta(out_root, cam, mode)
         if m:
@@ -553,7 +565,8 @@ def status(cam, zone, captures_root, out_root, extra_dirs=()) -> dict:
                                   "objects_found_pct": m.get("objects_found_pct"), "fits": bool(ok) and not missing,
                                   "covered": [layout["zones"][k]["name"] for k in ok], "missing": missing,
                                   "false_alarms_learnt": len(os.listdir(ex)) if os.path.isdir(ex) else 0,
-                                  "first": m.get("first"), "last": m.get("last")}
+                                  "first": m.get("first"), "last": m.get("last"),
+                                  "new": _since(frames, mode, m.get("built"))}
     return out
 
 

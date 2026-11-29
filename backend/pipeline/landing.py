@@ -15,7 +15,8 @@ threshold) → more than scene_change_frac of the zones hot = a scene change (li
   a spot under a person / vehicle box (IoA > person_ioa_suppress) never starts a candidate and never counts for one;
   a candidate seen in confirm_checks clean checks is a NEW OBJECT; it is dropped clear_s after it was last seen.
   NEW OBJECT within landing_window_s after a throw of this camera in the direction of its zone's side ("in" → an
-  inside zone, "out" → an outside zone) → "landed": the throw's alert is upgraded to Critical (alert rule *landed).
+  inside zone, "out" → an outside zone) AND that throw had a person near the wall → "landed": added to the throw's
+  alert (alert rule *landed). A throw with no person (28 Nov 2026: no alert) → the object is an ordinary new one.
   NEW OBJECT still there after unattended_s, nobody within owner_px of it for owner_s, not from a throw →
   "unattended" (alert rule *unattended, Critical).
 No detection for pause_after_switch_s after a day / night switch (the bank changes; spec §7.6).
@@ -294,9 +295,9 @@ class Cam:
             m = throw_match(self.w.throws.get(self.name, ()), first_wall.timestamp(), ev["side"], self.w.c["landing_window_s"])
             log(f"{self.name}: NEW OBJECT {ev['cand']} in {ev['zone']} ({ev['side'] or 'no line'}) at {ev['box']}, level "
                 f"{ev['level']:.2f}" + (f" — {m[0] - first_wall.timestamp():+.1f} s from a throw {m[1]}" if m else ""))
-            if not m:
-                return                                             # left there? decided after unattended_s
-            self.cands.link(ev["cand"])
+            if not m or not m[2].get("thrower"):
+                return                                             # left there? decided after unattended_s (a throw
+            self.cands.link(ev["cand"])                            # with no person near the wall is no throw alert)
             self.w.alert(self, "landed", ev, meta, crop, view, throw=m[2])
         elif ev["type"] == "unattended":
             log(f"{self.name}: UNATTENDED object {ev['cand']} in {ev['zone']} for {ev['age_s']:.0f} s at {ev['box']}")
@@ -412,7 +413,11 @@ class Worker:
             try:
                 ev = json.loads(line)
                 cam = ev.get("camera")
-                if cam in self.cams:
+                if cam in self.cams and ev.get("update"):     # a person near the wall came after the throw
+                    for _tt, _d, th in self.throws[cam]:
+                        if th.get("ts") == ev.get("ts"):
+                            th["thrower"] = bool(ev.get("thrower"))
+                elif cam in self.cams:
                     self.throws[cam].append((datetime.fromisoformat(ev["ts"]).timestamp(), ev.get("dir") or "in", ev))
             except (ValueError, KeyError, TypeError):
                 pass

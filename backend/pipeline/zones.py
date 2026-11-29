@@ -101,6 +101,31 @@ def is_outside(p, zone) -> bool:
     return s_out != 0 and s_p * s_out > 0
 
 
+NEAR_LINE = 0.15                        # no near-wall region drawn: "near the wall" = this close to the perimeter line
+ASPECT = 16 / 9                         # (in frame heights; x is scaled so a distance is the same in every direction)
+
+
+def near_wall(p, zone) -> bool:
+    """a person standing at p (foot point, fractions of the frame) is near the wall: in a near-wall region when any is
+    drawn, else within NEAR_LINE frame heights of the perimeter line (a possible thrower, either side)"""
+    nears = regions(zone or {}, "near")
+    if nears:
+        return any(in_polygon(p, r["points"]) for r in nears)
+    line = (zone or {}).get("line") or []
+    if len(line) < 2:
+        return False
+    best = None
+    for i in range(len(line) - 1):
+        a, b = _pt(line[i]), _pt(line[i + 1])
+        ax, ay, bx, by, px, py = a[0] * ASPECT, a[1], b[0] * ASPECT, b[1], p[0] * ASPECT, p[1]
+        dx, dy = bx - ax, by - ay
+        L = dx * dx + dy * dy
+        t = 0.0 if L == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L))
+        d = ((px - ax - t * dx) ** 2 + (py - ay - t * dy) ** 2) ** 0.5
+        best = d if best is None else min(best, d)
+    return best is not None and best <= NEAR_LINE
+
+
 def regions(zone, kind=None) -> list:
     """the zone's regions (old zones: their alert / ignore lists named Alert 1, Ignore 1, …)"""
     rs = list(zone.get("regions") or [])
@@ -331,6 +356,10 @@ if __name__ == "__main__":                            # python3 zones.py: self-t
     assert ignored((0.5, 0.5), zi) and not ignored((0.2, 0.5), zi) and describe("person", box(500, 300), zi, 1000, 1000) is None
     d = describe("person", box(500, 700), z2, 1000, 1000)
     assert d["near"] and not describe("person", box(900, 800), z2, 1000, 1000)["near"]   # near-wall flag
+    zl = {"line": [[0.5, 0.0], [0.5, 1.0]], "outside": [0.1, 0.5]}
+    assert near_wall((0.55, 0.5), zl) and near_wall((0.45, 0.9), zl) and not near_wall((0.9, 0.5), zl)   # no near region: by the line
+    assert not near_wall((0.52, 0.5), {"line": zl["line"], "outside": zl["outside"], "regions": [near]}) or in_polygon((0.52, 0.5), near["points"])
+    assert not near_wall((0.5, 0.5), {})
     # crossing: outside 3x, then inside 3x → one crossing; jitter on the line is none; inside first is none
     lc = LineCrossing(need=3)
     o, i = (0.5, 0.3), (0.5, 0.7)

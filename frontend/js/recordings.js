@@ -91,7 +91,7 @@ function setKind(k) {
   $('rec-every-wrap').hidden = k !== 'normal';
   $('rec-start').textContent = k === 'normal' ? '● Start normal frames' : '● Start recording';
   $('rec-kind-note').innerHTML = k === 'normal'
-    ? 'Pictures of the <b>normal scene</b> for the landing-zone model: one clean whole frame (1920×1080) per camera every few minutes, for 2–3 days, so day, night, dusk and the weather are all in it. The <b>pipeline must be running</b> (it takes them); a frame with anything detected in the landing zone is not taken (tried again 5 s later). Nothing to record by hand.'
+    ? 'Pictures of the <b>normal scene</b> for the landing-zone model: one clean whole frame (1920×1080) per camera every few minutes, for 2–3 days, so day, night, dusk and the weather are all in it. The <b>pipeline must be running</b> (it takes them); a frame with anything detected in the landing zone is not taken (tried again 5 s later). Nothing to record by hand. The same is on DeepStream → Pipeline → <b>Landing detection</b> (Collect normal frames, Take one now, See frames).'
     : 'The cameras\' own video (nothing re-encoded): frames for labelling, or a <b>staged test</b> — throws and placed objects, logged with the buttons that appear below while it runs.';
   estimate();
 }
@@ -206,7 +206,7 @@ function renderList() {
   $('rec-body').innerHTML = list.length ? list.map(c => `<tr class="${S.open === c.id ? 'rec-open' : ''}">
       <td><div class="who-name">${escapeHtml(c.name || c.id)}${c.kind === 'normal' ? ' <span class="tag dept">normal frames</span>' : ''}${c.marks_total ? ` <span class="tag warn">${c.marks_total} logged</span>` : ''}</div>
         <div class="who-sub">${c.cameras.map(x => escapeHtml(x.name)).join(', ')}</div>
-        <div class="who-sub">${dayHm(c.start)} · ${fmtDur(c.minutes)}${c.by ? ` · ${escapeHtml(c.by)}` : ''}</div>
+        <div class="who-sub">${dayHm(c.start || c.created)}${c.minutes ? ` · ${fmtDur(c.minutes)}` : ''}${c.by ? ` · ${escapeHtml(c.by)}` : ''}</div>
         <div class="rec-row-acts">${btn('open', c.id, S.open === c.id ? 'Hide details' : 'Details', 'ghost')}
           ${c.state === 'recording' ? '' : btn('delete', c.id, '<span data-icon="trash"></span>Delete', 'ghost danger-ghost')}</div></td>
       <td class="rec-cell">${videoCell(c)}</td><td class="rec-cell">${framesCell(c)}</td>

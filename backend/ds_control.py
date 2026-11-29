@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -305,7 +306,9 @@ bus, end = pipe.get_bus(), time.time() + timeout
 while time.time() < end and "caps" not in seen:
     m = bus.timed_pop_filtered(100 * Gst.MSECOND, Gst.MessageType.ERROR | Gst.MessageType.EOS)
     if m:
-        if m.type == Gst.MessageType.ERROR: r["error"] = m.parse_error()[0].message
+        if m.type == Gst.MessageType.ERROR:
+            e, dbg = m.parse_error()
+            r["error"] = e.message + (" — " + dbg.splitlines()[-1][-200:] if dbg else "")   # the debug line says 401 / 404 / timeout
         break
 pipe.set_state(Gst.State.NULL)
 if "caps" in seen:
@@ -347,7 +350,8 @@ pipe.set_state(Gst.State.PLAYING)
 r, n, end, bus = {"ok": False, "error": "no frame within %d s" % timeout}, 0, time.time() + timeout, pipe.get_bus()
 while time.time() < end:
     m = bus.pop_filtered(Gst.MessageType.ERROR)
-    if m: r["error"] = m.parse_error()[0].message; break
+    if m:
+        e, dbg = m.parse_error(); r["error"] = e.message + (" — " + dbg.splitlines()[-1][-200:] if dbg else ""); break
     smp = sink.emit("try-pull-sample", 500 * Gst.MSECOND)
     if smp is None: continue
     n += 1
@@ -855,6 +859,11 @@ def landing_status() -> list:
         st = BK.status(s["name"], z, root, str(BANKS))
         st["now"] = live.get(s["name"])
         st["enabled"] = s["enabled"]
+        try:
+            import captures
+            st["collecting"], st["take"] = captures.collecting(s["name"]), captures.take_state(s["name"])
+        except Exception as e:                        # (never keeps the card from showing)
+            print(f"[ds] landing card: {e!r}", flush=True)
         out.append(st)
     return out
 
@@ -1043,7 +1052,25 @@ async def api_probe(request: Request):
     if uri.startswith("file://") and (".." in uri or not re.search(r"\.(mp4|mkv|avi|mov|h264|h265|264|265|ts|m4v)$", uri, re.I)):
         raise HTTPException(400, "A video file (.mp4, .mkv, .avi, .mov, .h264, .h265, .ts)")
     import asyncio
-    return await asyncio.to_thread(probe, uri, tr)
+    r = await asyncio.to_thread(probe, uri, tr)
+    if r.get("ok") and body.get("picture"):          # Test connection on the Add camera dialog: the camera's picture too
+        r["image"] = await asyncio.to_thread(probe_picture, uri, tr)
+    return r
+
+
+def probe_picture(uri: str, transport: str) -> Optional[str]:
+    """one picture of a camera being added (960 px wide) as a data: URL — never kept on disk"""
+    import base64
+    FRAMES.mkdir(parents=True, exist_ok=True)
+    out = FRAMES / f".probe-{uuid.uuid4().hex[:10]}.jpg"
+    try:
+        with _SNAP_SEM:
+            r = _helper(SNAP_GI, [uri, transport, str(out), "12"], 30)
+        if r.get("ok") and out.is_file():
+            return "data:image/jpeg;base64," + base64.b64encode(out.read_bytes()).decode()
+    finally:
+        out.unlink(missing_ok=True)
+    return None
 
 
 @router.get("/api/ds/zones/{cam}")

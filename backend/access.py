@@ -30,11 +30,14 @@ SESSION_COOKIE = "trn_session"
 
 # (key, label, help) — what an admin can grant a user
 PERMISSIONS = [
-    ("live", "Live dashboard", "Live alerts, who is outside the perimeter now"),
-    ("logs", "Logs & Charts", "Detection history, charts and visits"),
-    ("manage_alerts", "Acknowledge alerts", "Acknowledge alerts and change the whitelist"),
-    ("export", "Downloads", "Download detection logs as CSV"),
-    ("alert_rules", "Alert rules", "Create and change alert rules and regions"),
+    ("live", "See alerts", "The Live page and the Alerts list (with the pictures)"),
+    ("manage_alerts", "Acknowledge alerts", "Mark alerts as seen (acknowledged)"),
+    ("alert_rules", "Change alert settings", "Switch alerts on / off, the minutes, and the Bluetooth speaker"),
+    ("logs", "Logs & Charts", "Detection history and charts (with the pictures)"),
+    ("export", "Download logs", "Download the detection log as CSV (Logs & Charts page)"),
+    ("visits", "Visits", "Every visit and its timeline (with the pictures)"),
+    ("whitelist", "See whitelist", "The Whitelist page (read only)"),
+    ("manage_whitelist", "Change whitelist", "Add and remove whitelisted classes (their alerts are silenced)"),
 ]
 PERMISSION_KEYS = [k for k, _, _ in PERMISSIONS]
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
@@ -43,8 +46,8 @@ RESERVED_IDS = {"admin", "support", "trinetra", "root", "system"}
 # Every page and what it needs (None = public). Pages not listed are refused.
 PAGE_NEED = {
     "/login.html": None,
-    "/": ("live",), "/index.html": ("live",), "/whitelist.html": ("live",),
-    "/logs.html": ("logs",), "/visits.html": ("logs",),
+    "/": ("live",), "/index.html": ("live",), "/whitelist.html": ("whitelist",),   # (29 Nov 2026: Logs & Charts, Visits,
+    "/logs.html": ("logs",), "/visits.html": ("visits",),                           #  Whitelist back for admins + users)
     "/users.html": "admin", "/alerts.html": ("live",),
     "/admins.html": "support", "/activity.html": "support", "/admin.html": "support", "/deepstream.html": "support",
     "/recordings.html": "support",
@@ -54,7 +57,7 @@ PAGE_LABELS = {"/alerts.html": "Alerts", "/": "Live", "/index.html": "Live", "/w
                "/activity.html": "Activity Logs", "/admin.html": "Settings",
                "/deepstream.html": "DeepStream", "/recordings.html": "Recordings"}
 # where a signed-in person lands: the first page they may open
-PAGE_ORDER = ["/index.html", "/logs.html", "/users.html", "/admin.html"]
+PAGE_ORDER = ["/index.html", "/alerts.html", "/logs.html", "/visits.html", "/whitelist.html", "/users.html", "/admin.html"]
 
 
 def _now() -> str:
@@ -257,7 +260,7 @@ class Access:
         if path in ("/api/login", "/api/logout", "/api/me"):
             return None
         if path.startswith("/images/"):
-            return ("live", "logs")
+            return ("live", "logs", "visits")
         if path == "/ws":
             return ("live",)
         if not path.startswith("/api/"):
@@ -272,9 +275,12 @@ class Access:
             return "support"
         if path == "/api/detections/export":
             return ("export",)
-        if path in ("/api/detections/summary",) or path.startswith("/api/visits"):
-            return ("logs",)
-        if path in ("/api/sessions/active", "/api/alerts/recent", "/api/alerts", "/api/alerts/live"):
+        if path in ("/api/detections", "/api/detections/summary"):
+            return ("logs",) if method == "GET" else "support"
+        if path.startswith("/api/visits"):
+            return ("visits",) if method == "GET" else "support"
+        if path in ("/api/sessions/active", "/api/alerts/recent", "/api/alerts", "/api/alerts/live", "/api/home") \
+                or re.fullmatch(r"/api/cameras/[A-Za-z0-9-]{1,40}/picture", path):
             return ("live",)
         if path == "/api/alerts/ack-all" and method == "POST":
             return ("manage_alerts",)
@@ -289,9 +295,11 @@ class Access:
         if re.fullmatch(r"/api/alerts/\d+/ack", path) and method == "POST":
             return ("manage_alerts",)
         if path.startswith("/api/whitelist"):
-            return ("live", "logs") if method == "GET" else ("manage_alerts",)
-        if path == "/api/detections" or path.startswith(("/api/badges", "/api/sessions/")):
-            return ("live", "logs")
+            return ("whitelist", "manage_whitelist") if method == "GET" else ("manage_whitelist",)
+        if path == "/api/badges":                          # the class list: filters on Logs, Visits and Whitelist
+            return ("logs", "visits", "whitelist") if method == "GET" else "support"
+        if path.startswith(("/api/badges/", "/api/sessions/")):
+            return ("logs", "visits") if method == "GET" else "support"
         return "support"
 
     @staticmethod
@@ -385,6 +393,8 @@ AUDIT_RULES = [(m, re.compile(p + "$"), c, a) for m, p, c, a in [
     ("PUT", r"/api/ds/config", "pipeline", "Changed cameras / pipeline settings"),
     ("PUT", r"/api/ds/zones/([^/]+)", "pipeline", "Drew perimeter zones"),
     ("POST", r"/api/ds/landing/build", "pipeline", "Built the landing memory"),
+    ("POST", r"/api/ds/landing/take", "pipeline", "Took a normal frame by hand"),
+    ("POST", r"/api/ds/landing/frames/remove", "pipeline", "Removed normal frames"),
     ("POST", r"/api/captures", "recordings", "Started a recording"),
     ("POST", r"/api/captures/([^/]+)/stop", "recordings", "Stopped a recording"),
     ("POST", r"/api/captures/([^/]+)/frames", "recordings", "Made frames of a recording"),

@@ -133,6 +133,8 @@ function initFilters() {
   document.getElementById('export-btn').addEventListener('click', () => {
     exportDetectionsCSV(filters);
   });
+  // the CSV download needs the "Download logs" permission
+  getMe().then(me => { if (!canSee(me, 'export')) document.getElementById('export-btn').hidden = true; }).catch(() => { });
 }
 
 async function populateDropdowns() {

@@ -52,8 +52,7 @@
 
     <div class="seg tab-seg" id="al-tabs">
       <button data-tab="history" class="active"><span data-icon="bell"></span>Alerts</button>
-      <button data-tab="rules"><span data-icon="settings"></span>Alert rules</button>
-      <button data-tab="regions" data-need="alert_rules"><span data-icon="map-pin"></span>Regions</button>
+      <button data-tab="rules"><span data-icon="settings"></span>Alert settings</button>
       <button data-tab="speaker" data-need="alert_rules"><span data-icon="speaker"></span>Speaker</button>
     </div>
 
@@ -62,7 +61,7 @@
       <div class="card-head wrap">
         <h2 class="card-title">Alerts <span class="count-pill" id="al-count">0</span></h2>
         <div class="head-controls">
-          <div class="seg small" id="sev-filter"><button data-sev="" class="active">All</button><button data-sev="critical">Critical</button><button data-sev="warning">Warning</button></div>
+          <div class="seg small" id="sev-filter"><button data-sev="" class="active">All</button><button data-sev="critical">Main</button><button data-sev="warning">Minor</button></div>
           <div class="seg small" id="status-filter"><button data-status="" class="active">All</button><button data-status="open">Open</button><button data-status="acked">Acknowledged</button><button data-status="false_alarm">False alarms <span class="count-pill sm" id="fa-count">0</span></button></div>
           <label class="select-pill compact"><span data-icon="video"></span><select id="cam-filter" aria-label="Camera"><option value="">All cameras</option></select></label>
           <button class="btn" id="ack-all" data-need="manage_alerts"><span data-icon="check"></span>Acknowledge all open</button>
@@ -77,22 +76,34 @@
       <div class="pager" id="al-pager"></div>
     </section>
 
-    <!-- ═══ alert rules ═══ -->
-    <section class="card" id="tab-rules" hidden>
-      <div class="card-head wrap">
-        <h2 class="card-title">Alert rules <span class="count-pill" id="rule-count">0</span></h2>
-        <div class="head-controls">
-          <span class="card-hint">A rule is checked on every camera image; changes apply to the next image</span>
-          <button class="btn primary" id="rule-new" data-need="alert_rules"><span data-icon="plus"></span>New rule</button>
+    <!-- ═══ alert settings: the built-in alerts as simple switches; custom rules (Trinetra team) below ═══ -->
+    <section id="tab-rules" hidden>
+      <div class="card as-card">
+        <div class="card-head wrap"><h2 class="card-title">Main alerts</h2>
+          <div class="head-controls"><span class="card-hint">Loud: siren on this screen, flashing bar and the speaker. Changes apply at once.</span></div></div>
+        <div class="as-list" id="as-main"><div class="empty">loading…</div></div>
+      </div>
+      <div class="card as-card" style="margin-top:16px">
+        <div class="card-head wrap"><h2 class="card-title">Minor alerts</h2>
+          <div class="head-controls"><span class="card-hint">Quiet: only listed on the Alerts tab, no sound.</span></div></div>
+        <div class="as-list" id="as-minor"></div>
+      </div>
+      <div class="card" id="rules-custom" style="margin-top:16px" hidden>
+        <div class="card-head wrap">
+          <h2 class="card-title">Custom rules <span class="count-pill" id="rule-count">0</span> <span class="tag dept">Trinetra team</span></h2>
+          <div class="head-controls">
+            <span class="card-hint">Extra rules for a special place (a Watch region drawn on DeepStream → Perimeter zones)</span>
+            <button class="btn primary" id="rule-new"><span data-icon="plus"></span>New rule</button>
+          </div>
         </div>
+        <div class="table-wrap">
+          <table class="details rules-table">
+            <thead><tr><th>On</th><th>Rule</th><th>When</th><th>Where</th><th>Active</th><th>Level</th><th>Last alert</th><th></th></tr></thead>
+            <tbody id="rule-body"><tr><td colspan="8" class="empty">loading…</td></tr></tbody>
+          </table>
+        </div>
+        <div class="pager" id="rule-pager"></div>
       </div>
-      <div class="table-wrap">
-        <table class="details rules-table">
-          <thead><tr><th>On</th><th>Rule</th><th>When</th><th>Where</th><th>Active</th><th>Severity</th><th>Last alert</th><th></th></tr></thead>
-          <tbody id="rule-body"><tr><td colspan="8" class="empty">loading…</td></tr></tbody>
-        </table>
-      </div>
-      <div class="pager" id="rule-pager"></div>
     </section>
 
     <!-- ═══ the Bluetooth speaker on the Jetson ═══ -->
@@ -104,11 +115,9 @@
       <div class="spk-status" id="spk-status">loading…</div>
       <div class="as-form spk-form">
         <label class="as-switch"><input type="checkbox" id="spk-enabled"><span class="as-track"></span>
-          <span><b>Beep on the Bluetooth speaker</b><small>for every new alert of a rule with “Sound” on (Alert rules)</small></span></label>
+          <span><b>Beep on the Bluetooth speaker</b><small>for every new main alert (minor alerts never beep)</small></span></label>
         <div class="as-row">
-          <div><span class="as-label">Which alerts</span>
-            <div class="seg small" id="spk-sev"><button type="button" data-v="critical">Critical only</button><button type="button" data-v="all">Critical + warning</button></div></div>
-          <div><span class="as-label">Until acknowledged</span>
+          <div><span class="as-label">Until someone acknowledges it</span>
             <select class="ds-input" id="spk-repeat">
               <option value="0">Beep once per alert</option><option value="30">Beep again every 30 s</option>
               <option value="60">Beep again every 1 min</option><option value="120">Beep again every 2 min</option><option value="300">Beep again every 5 min</option>
@@ -134,10 +143,7 @@
       </div>
     </section>
 
-    <!-- ═══ regions (the client's admins) ═══ -->
-    <section id="tab-regions" hidden>
-      <div class="card ze-card" id="zone-editor"></div>
-    </section>
+
   </main>
 </div>
 
@@ -182,7 +188,7 @@
     </div>
     <div class="form-2">
       <div class="field"><span class="field-label">Severity</span>
-        <div class="seg small" id="rule-sev"><button type="button" data-sev="critical">Critical (red, flashing)</button><button type="button" data-sev="warning">Warning (amber)</button></div></div>
+        <div class="seg small" id="rule-sev"><button type="button" data-sev="critical">Main (loud)</button><button type="button" data-sev="warning">Minor (quiet)</button></div></div>
       <div class="field"><span class="field-label">On the dashboard</span>
         <label class="radio"><input type="checkbox" name="sound"> Sound (a beep in the browser, no internet needed)</label>
         <label class="radio"><input type="checkbox" name="enabled"> Rule on</label></div>
@@ -225,7 +231,6 @@
 
 <script src="js/shell.js"></script>
 <script src="js/api.js"></script>
-<script src="js/zone-editor.js"></script>
 <script src="js/alerts.js"></script>
 </body>
 </html>

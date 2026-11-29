@@ -58,7 +58,12 @@
       </div>
       <div style="display:flex;flex-direction:column;gap:16px">
         <div class="card">
-          <div class="card-head"><div class="card-title">Settings</div></div>
+          <div class="card-head"><div class="card-title">Jetson</div></div>
+          <dl class="ds-body ds-kv" id="ds-health"></dl>
+        </div>
+        <details class="card ds-adv" id="ds-adv">
+          <summary class="card-head"><div class="card-title">Advanced settings</div>
+            <span class="card-hint">detector, thresholds, day / night — set once, rarely changed</span></summary>
           <form class="ds-body" id="ds-settings">
             <div class="ds-form">
               <label class="full">Detector model <select class="ds-input" name="model" id="ds-model"></select>
@@ -87,22 +92,24 @@
             <div class="pop-actions"><span class="form-result" id="ds-settings-msg"></span><span class="spacer"></span>
               <button class="btn primary" type="submit">Save settings</button></div>
           </form>
-        </div>
-        <div class="card">
-          <div class="card-head"><div class="card-title">Jetson</div></div>
-          <dl class="ds-body ds-kv" id="ds-health"></dl>
-        </div>
+        </details>
       </div>
     </div>
     <div class="card" style="margin-top:16px" id="land-card">
       <div class="card-head"><div class="card-title">Landing detection <span class="card-hint">PatchCore: new objects in the landing zones, against pictures of the normal scene</span></div></div>
-      <div class="ds-note" id="land-note">For each camera with a landing zone: record <b>Normal frames</b> (Recordings, about 3 days, day and night,
-        the camera fixed), then <b>Build landing memory</b> — or let it build by itself: when a Normal-frames recording ends,
-        and a minute after a landing zone is added or moved. Removing a zone needs nothing (the others carry on). A few
-        minutes per mode; the pipeline keeps running. After moving the camera: record Normal frames again.</div>
+      <div class="ds-note land-steps" id="land-note"><b>How to set it up, per camera</b> (the camera fixed, the pipeline running):
+        <ol><li><b>Draw the landing zones</b> on the Perimeter zones tab: the ground inside the wall, and outside if the camera sees it.</li>
+        <li>Press <b>Collect normal frames</b>: the pipeline takes one picture every 3 min for 3 days, day and night, by itself.
+          A picture with a person or a new object in a landing zone is skipped (parked vehicles are fine). You do nothing.</li>
+        <li><b>The memory builds by itself</b> when the collection ends, and then watches. Ready for day and night = done.</li></ol>
+        Why not one picture: the memory treats everything it has never seen as a new object — the sun moving, shadows, clouds,
+        rain, IR at night. 20 pictures of day or of night are the minimum to start; 3 days is best (it uses up to 300 per mode, spread
+        over the time). <b>Take one now</b> adds one picture at once (a light or weather the collection missed); <b>See frames</b>
+        shows them all: remove any with a person or a bag in it. Zones changed, frames added or removed: the memory follows by itself.
+        After moving the camera: delete the old collections (Recordings) and collect again.</div>
       <div class="table-wrap">
-        <table class="details"><thead><tr><th>Camera</th><th>Landing zones</th><th>Normal frames</th><th>Day memory</th><th>Night memory</th><th>Now</th><th></th></tr></thead>
-          <tbody id="land-body"><tr><td colspan="7" class="empty">loading…</td></tr></tbody></table>
+        <table class="details"><thead><tr><th>Camera</th><th>Landing zones</th><th>Normal frames</th><th>Day memory</th><th>Night memory</th><th></th></tr></thead>
+          <tbody id="land-body"><tr><td colspan="6" class="empty">loading…</td></tr></tbody></table>
       </div>
       <div class="card-head" style="border-top:1px solid var(--border)" id="land-job-head" hidden><div class="card-title">Build</div>
         <span class="card-hint" id="land-job-title"></span></div>
@@ -123,6 +130,7 @@
         <div class="head-controls"><span class="card-hint">Names become part of the image file names: letters, numbers, dashes</span>
           <button class="btn primary" id="cam-add">+ Add camera</button></div>
       </div>
+      <div class="ds-note cam-checklist" id="cam-checklist"></div>
       <div class="table-wrap">
         <table class="details"><thead><tr><th>Camera</th><th>Stream address</th><th>Transport</th><th>On</th><th>Throw detection</th><th>Zones</th><th></th></tr></thead>
           <tbody id="cam-body"><tr><td colspan="7" class="empty">loading…</td></tr></tbody></table>
@@ -150,29 +158,122 @@
 
 <!-- ─── camera dialog ─── -->
 <div class="modal-backdrop" id="cam-modal" hidden>
-  <form class="modal form wide" id="cam-form" autocomplete="off">
+  <form class="modal form wide cam-form" id="cam-form" autocomplete="off" novalidate>
     <div class="card-head"><h2 class="card-title" id="cam-title">Add camera</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
-    <div class="row2">
-      <label>Name <input name="name" required pattern="[A-Za-z0-9\-]{1,40}" maxlength="40" placeholder="e.g. north-wall"
-        title="1–40 letters, numbers or dashes"></label>
-      <label>Transport <select class="ds-input" name="transport"><option value="tcp">TCP (recommended)</option><option value="udp">UDP</option></select></label>
-    </div>
-    <label>Stream address <input name="uri" required maxlength="500" placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/101"></label>
-    <label>…or a video on the Jetson (testing) <select class="ds-input" id="cam-sample"><option value="">—</option></select></label>
-    <label class="check"><input type="checkbox" name="enabled" checked> On (used by the pipeline)</label>
-    <label class="check"><input type="checkbox" name="throw"> Throw detection — every frame is looked at (objects thrown over the wall
-      are in the picture for under a second). Needs 25 fps or more, a fixed shutter of 1/500 s or faster by day, and a
-      throw band drawn on the Perimeter zones tab. Uses more GPU than the other cameras.</label>
-    <label id="cam-dir-row">Throws reported <select class="ds-input" name="throw_dir">
-        <option value="both">Both ways — thrown in and thrown out (recommended)</option>
-        <option value="in">Thrown in only (outside → inside)</option>
-        <option value="out">Thrown out only (inside → outside)</option></select>
-      <small>The alert says “thrown in” or “thrown out”. The OUTSIDE point on the Perimeter zones tab decides which side is which.</small></label>
+    <div id="cam-steps">
+    <div class="cam-step"><span class="cam-num">1</span><div class="cam-step-body">
+      <label>Camera name <input name="name" required pattern="[A-Za-z0-9\-]{1,40}" maxlength="40" placeholder="e.g. north-wall">
+        <small>Any short name you will recognise in alerts: letters, numbers and dashes (no spaces), e.g. <b>gate-1</b>, <b>railway-wall</b>.</small></label>
+    </div></div>
+
+    <div class="cam-step"><span class="cam-num">2</span><div class="cam-step-body">
+      <div class="cam-q">How do you connect to it?</div>
+      <div class="seg small" id="cam-how"><button type="button" data-how="easy" class="active">Camera details (easy)</button>
+        <button type="button" data-how="link">I have the RTSP link</button><button type="button" data-how="file">Test video</button></div>
+      <div id="cam-easy" class="cam-grid">
+        <label>Camera brand <select class="ds-input" name="brand">
+            <option value="hikvision">Hikvision / Prama</option><option value="dahua">CP Plus / Dahua</option>
+            <option value="uniview">Uniview</option><option value="other">Other brand</option></select></label>
+        <label>IP address <input name="ip" placeholder="e.g. 192.168.1.64" inputmode="decimal">
+          <small>The camera's address on the site network (its label, the NVR, or the brand's IP tool)</small></label>
+        <label>Username <input name="user" placeholder="admin" autocomplete="off"></label>
+        <label>Password <span class="cam-pw"><input name="pass" type="password" autocomplete="new-password" placeholder="the camera's password">
+          <button type="button" class="btn sm ghost" id="cam-pw-eye">Show</button></span></label>
+        <label>Connected through an NVR? <select class="ds-input" name="via">
+            <option value="cam">No — straight to the camera</option><option value="nvr">Yes — IP above is the NVR's</option></select></label>
+        <label id="cam-ch-row" hidden>NVR channel (camera number) <input name="channel" type="number" min="1" max="64" value="1"></label>
+        <label>Quality <select class="ds-input" name="stream">
+            <option value="main">Main stream — full quality (recommended)</option><option value="sub">Sub stream — low quality</option></select></label>
+        <label>RTSP port <input name="port" type="number" min="1" max="65535" value="554"><small>554 unless someone changed it</small></label>
+        <div class="cam-other ds-note warn" id="cam-other" hidden>For another brand, choose <b>I have the RTSP link</b> above: the link is in the camera's
+          manual or its web page (Network → RTSP), or found with the free <b>ONVIF Device Manager</b>.</div>
+        <div class="cam-built full"><span class="muted">Link that will be used:</span> <code id="cam-built">—</code></div>
+      </div>
+      <div id="cam-link" hidden>
+        <label>RTSP link <input name="uri" maxlength="500" placeholder="rtsp://admin:password@192.168.1.64:554/Streaming/Channels/101">
+          <small>Starts with <b>rtsp://</b>. Examples — Hikvision: <code>rtsp://user:pass@IP:554/Streaming/Channels/101</code> ·
+          CP Plus / Dahua: <code>rtsp://user:pass@IP:554/cam/realmonitor?channel=1&amp;subtype=0</code></small></label>
+      </div>
+      <div id="cam-file" hidden>
+        <label>Video on the Jetson (for testing without a camera) <select class="ds-input" id="cam-sample"><option value="">—</option></select></label>
+      </div>
+    </div></div>
+
+    <div class="cam-step"><span class="cam-num">3</span><div class="cam-step-body">
+      <div class="cam-q">Check it works <button type="button" class="btn primary sm" id="cam-test">Test connection</button></div>
+      <div class="cam-result" id="cam-result"><span class="muted">Press Test connection: you see the camera's picture here (about 10–20 s).</span></div>
+    </div></div>
+
+    <div class="cam-step"><span class="cam-num">4</span><div class="cam-step-body">
+      <div class="cam-q">What should it watch?</div>
+      <div class="cam-always">✓ People and objects in the zones you draw next (crossing the line, staying outside, alert regions) — always on.</div>
+      <label class="check"><input type="checkbox" name="throw"> <span><b>Throw detection over the wall</b> — tick it when this camera sees the top of the wall.
+        <small>Needs 25 fps or more and a fast shutter (1/500 s or faster by day); uses more of the Jetson's GPU.</small></span></label>
+      <label id="cam-dir-row">Report throws <select class="ds-input" name="throw_dir">
+          <option value="both">Both ways — thrown in and thrown out (recommended)</option>
+          <option value="in">Thrown in only (outside → inside)</option>
+          <option value="out">Thrown out only (inside → outside)</option></select></label>
+      <details class="cam-adv"><summary>Advanced</summary>
+        <label>Transport <select class="ds-input" name="transport"><option value="tcp">TCP (recommended)</option><option value="udp">UDP</option></select></label>
+        <label class="check"><input type="checkbox" name="enabled" checked> On (used by the pipeline) — untick to keep a camera without using it</label>
+      </details>
+    </div></div>
     <div class="form-result" id="cam-msg"></div>
-    <div class="pop-actions"><button type="button" class="btn" id="cam-test">Test connection</button><span class="spacer"></span>
+    <div class="pop-actions"><span class="spacer"></span>
       <button type="button" class="btn ghost" data-close>Cancel</button>
       <button type="submit" class="btn primary" id="cam-save">Save camera</button></div>
+    </div>
+
+    <div id="cam-next" hidden>
+      <div class="cam-done">✓ <b id="cam-next-name"></b> saved.</div>
+      <div class="cam-q">Next steps</div>
+      <ol class="cam-next-list">
+        <li><b>Draw its zones</b> on its picture: the perimeter line, the OUTSIDE side, and — for throws — the throw band and the landing zones.
+          Nothing is reported from a camera without zones.</li>
+        <li id="cam-next-restart"><b>Restart the pipeline</b> so it starts watching this camera (Pipeline tab → Restart).</li>
+        <li id="cam-next-land" hidden>With landing zones drawn: Pipeline tab → Landing detection → <b>Collect normal frames</b> (3 days).</li>
+      </ol>
+      <div class="pop-actions"><span class="spacer"></span>
+        <button type="button" class="btn ghost" data-close>Close</button>
+        <button type="button" class="btn" id="cam-next-restart-btn">↻ Restart the pipeline</button>
+        <button type="button" class="btn primary" id="cam-next-draw">Draw its zones →</button></div>
+    </div>
   </form>
+</div>
+
+<div class="modal-backdrop" id="nf-modal" hidden>
+  <form class="modal form wide" id="nf-form" autocomplete="off">
+    <div class="card-head"><h2 class="card-title">Collect normal frames</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <div class="ds-note">The running pipeline takes one whole picture (1920×1080) of each camera every few minutes, by itself — day and night,
+      sun and shade. A picture with a person or a new object in a landing zone is skipped and taken again a little later.
+      When it ends, the landing memory is built from them by itself (a few minutes; the pipeline keeps running).</div>
+    <fieldset class="nf-cams"><legend>Cameras</legend><div id="nf-cams"></div></fieldset>
+    <div class="row2">
+      <label>How long <select class="ds-input" name="minutes">
+          <option value="1440">1 day</option><option value="4320" selected>3 days (recommended)</option><option value="10080">7 days</option></select></label>
+      <label>One picture every <select class="ds-input" name="every_s" id="nf-every"></select></label>
+    </div>
+    <div class="ds-note" id="nf-sum"></div>
+    <div class="form-result" id="nf-msg"></div>
+    <div class="pop-actions"><span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>Cancel</button>
+      <button type="submit" class="btn primary" id="nf-start">● Start collecting</button></div>
+  </form>
+</div>
+
+<div class="modal-backdrop" id="fr-modal" hidden>
+  <div class="modal form fr-modal">
+    <div class="card-head"><h2 class="card-title" id="fr-title">Normal frames</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <div class="ds-note">The memory treats <b>everything</b> in these pictures as normal. Remove any with a person, a bag or anything that
+      does not belong there (tick it, then Remove): the memory is built again without them by itself. Click a picture to see it whole.</div>
+    <div class="fr-bar"><div class="seg small" id="fr-mode"><button type="button" data-mode="" class="active">All</button>
+      <button type="button" data-mode="day">Day</button><button type="button" data-mode="night">Night</button></div>
+      <span class="muted" id="fr-count"></span><span class="spacer"></span>
+      <button type="button" class="btn sm ghost" id="fr-none" hidden>Clear selection</button>
+      <button type="button" class="btn sm danger-ghost" id="fr-remove" disabled>Remove selected</button></div>
+    <div class="fr-grid" id="fr-grid"></div>
+    <div class="fr-more"><button type="button" class="btn sm" id="fr-more" hidden>Show more</button></div>
+  </div>
 </div>
 
 <div class="toast" id="toast" hidden></div>
