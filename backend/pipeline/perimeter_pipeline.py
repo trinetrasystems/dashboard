@@ -157,6 +157,7 @@ class App:
         self.throw_cfg = self.cfg.get("throw_cfg") or {}
         self.throw_cams = [s["name"] for s in self.srcs if s.get("throw")]
         self.throw_det, self.throw_q, self.throw_cv = {}, {}, threading.Condition()
+        self.full_want, self.full_got, self.full_cv = set(), {}, threading.Condition()   # a throw's colour frame (alert)
         self.throw_n = collections.Counter()               # camera → throws, dropped frames, frames fed
         self.cam_frame = collections.Counter()
         self.throw_day = None
@@ -309,12 +310,12 @@ class App:
                 while not q:
                     self.throw_cv.wait(1.0)
                 item = q.popleft()
-            fno, t, wall, crop, persons, mode = item
+            fno, t, wall, crop, persons, mode, col = item
             det = self.throw_det.get(cam)
             if det is None or not det.ok or crop.shape != (det.box[3] - det.box[1], det.box[2] - det.box[0]):
                 continue                                     # zones changed while this frame waited
             try:
-                for ev in det.feed(fno, t, crop, persons):
+                for ev in det.feed(fno, t, crop, persons, col):
                     self.write_throw(cam, det, ev, wall, mode)
             except Exception as e:
                 log(f"THROW {cam}: worker error (carries on): {e!r}")
@@ -337,13 +338,44 @@ class App:
                     os.replace(os.path.join(d, "." + name + ".part"), os.path.join(d, name))
                     self.throw_n[(cam, "images_" + day)] += 1
                     if ev["thrower"]:                          # nobody near the wall in the last minute: logged only
-                        self.throw_to_dashboard(cam, ev, jpg.tobytes(), wall, mode)
+                        self.throw_to_dashboard(cam, ev, self.throw_alert_jpg(cam, det, ev, wall) or jpg.tobytes(), wall, mode)
             with open(os.path.join(self.throws_dir, "events.jsonl"), "a") as f:
                 f.write(json.dumps(ev) + "\n")
         except OSError as e:
             log(f"THROW {cam}: not written: {e!r}")
         log(f"THROW {cam}: thrown {ev.get('dir', 'in')}{' (person near the wall)' if ev.get('thrower') else ' — nobody near the wall in the last minute: not alerted'}, {ev['curve']} over the line at {ev['crossing_xy']}, {ev['points']} points, "
             f"{ev['speed_px_f']} px/frame, fit {ev['fit_rms']} px → {ev['image']}")
+
+    def hand_full(self, cam, buf, fm):
+        """(probe) the frame a throw's alert picture is drawn on: one whole colour copy, handed to the waiting worker"""
+        full = self.frame_copy(buf, fm)
+        with self.full_cv:
+            self.full_want.discard(cam)
+            self.full_got[cam] = full
+            self.full_cv.notify_all()
+
+    def throw_alert_jpg(self, cam, det, ev, wall):
+        """(throw worker) the alert's picture: the camera's next whole frame in colour (~1 frame of waiting; the last
+        2-second picture if the camera sends none within 1 s) with the object in the air ringed and its path drawn
+        (det.alert_image). None (the grey review picture is sent instead) only if there is no colour frame at all."""
+        with self.full_cv:
+            self.full_got.pop(cam, None)
+            self.full_want.add(cam)
+            self.full_cv.wait_for(lambda: cam in self.full_got, timeout=1.0)
+            self.full_want.discard(cam)
+            full = self.full_got.pop(cam, None)
+        if full is None:
+            full = cv2.imread(f"{SNAPS}/{cam}.clean.jpg")
+        if full is None:
+            log(f"THROW {cam}: no colour frame for the alert picture (the grey review picture is sent)")
+            return None
+        try:
+            label = f"Thrown {(ev.get('dir') or 'in').upper()} over the wall  {wall.strftime('%H:%M:%S')}"
+            ok, jpg = cv2.imencode(".jpg", det.alert_image(ev, full, label), [cv2.IMWRITE_JPEG_QUALITY, 80])
+            return jpg.tobytes() if ok else None
+        except Exception as e:                                 # never lose the alert for its picture
+            log(f"THROW {cam}: alert picture not drawn: {e!r}")
+            return None
 
     def throw_to_dashboard(self, cam, ev, jpg: bytes, wall, mode):
         """the throw → the dashboard's incoming/ like any camera image: <camera>_thrown-object_<time>.jpg (the review
@@ -406,8 +438,9 @@ class App:
         x0, y0, x1, y1 = det.box
         try:
             rgba = pyds.get_nvds_buf_surface(hash(buf), fm.batch_id)
-            try: crop = cv2.cvtColor(np.ascontiguousarray(rgba[y0:y1, x0:x1]), cv2.COLOR_RGBA2GRAY)   # only the band
+            try: col = np.ascontiguousarray(rgba[y0:y1, x0:x1])          # only the band (the copy already needed)
             finally: pyds.unmap_nvds_buf_surface(hash(buf), fm.batch_id)
+            crop = cv2.cvtColor(col, cv2.COLOR_RGBA2GRAY)
         except Exception as e:
             self.throw_n[(cam, "copy_errors")] += 1
             if self.throw_n[(cam, "copy_errors")] <= 3: log(f"THROW {cam}: band copy failed: {e!r}")
@@ -418,7 +451,9 @@ class App:
         with self.throw_cv:
             if len(q) >= 30:                                  # the worker is behind by a second: drop the oldest
                 q.popleft(); self.throw_n[(cam, "dropped")] += 1
-            q.append((self.cam_frame[cam], now, wall, crop, persons, self.modes[cam].mode))
+            # the colour copy goes along for the alert picture (kept by the detector for 16 frames); a worker behind by
+            # 8+ frames gets the grey one only — the RAM stays small (alert_image then draws without the object's patch)
+            q.append((self.cam_frame[cam], now, wall, crop, persons, self.modes[cam].mode, col if len(q) < 8 else None))
             self.throw_cv.notify_all()
 
     # ---- pipeline (as Workplace Analytics)
@@ -672,6 +707,8 @@ class App:
         now, wall = time.monotonic(), datetime.now()
         if cam in self.throw_q:
             self.feed_throw(cam, buf, fm, boxes, now, wall)
+            if cam in self.full_want:                          # a throw was just confirmed: its alert picture's frame
+                self.hand_full(cam, buf, fm)
         rel = self.policy.release(cam, now)                    # a held frame (news that had to wait): written now
         if rel:
             r_objs, (r_jpg, r_wall), r_cls = rel

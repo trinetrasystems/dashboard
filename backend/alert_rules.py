@@ -58,6 +58,7 @@ SPECIAL_REGIONS = {"*alert": "on the perimeter line", "*outside": "outside the p
                    "*thrown": "thrown over the wall", "*thrower": "thrown over the wall, person near",
                    "*landed": "thrown over the wall and landed", "*unattended": "object left (unattended)"}
 THROW_FAMILY = ("*thrown", "*thrower", "*landed")
+THROWN_PICTURE = re.compile(r"_thrown-object_\d{8}-\d{6}-\d{3}\.jpg$")        # the pipeline's throw picture (its name)
 FUSE_S = 60                                          # seconds: throw alerts of one camera this close are one alert
 SEV_RANK = {"warning": 1, "critical": 2}
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -581,11 +582,15 @@ class Engine:
         kind = "landing" if rule["region"] == "*landed" else "throw"
         sev = rule["severity"] if SEV_RANK.get(rule["severity"], 0) >= SEV_RANK.get(prev["severity"], 0) else prev["severity"]
         zone = ", ".join(sorted({n for o in hit for n in o["regions"]}))[:200] or prev["zone"]   # where it landed
+        # 30 Nov 2026 (the user): the throw's own picture (the whole frame in colour, the object in the air ringed, its
+        # arc) stays the alert's picture when it is upgraded to "landed"; the message says where it landed, the landing
+        # picture is in the Detection Log, and a False alarm finds the landing by the throw (landing.py learn)
+        image = prev["image"] if rule["region"] == "*landed" and THROWN_PICTURE.search(prev["image"] or "") else (image or prev["image"])
         conn.execute("UPDATE alerts SET severity=?, rule_id=?, rule_name=?, message=?, image=?, kind=?, sound=?, zone=?, "
                      "acknowledged=0, acknowledged_at=NULL, acknowledged_by=NULL WHERE id=?",
-                     (sev, rule["id"], rule["name"], msg[:300], image or prev["image"], kind, int(rule["sound"]), zone, prev["id"]))
+                     (sev, rule["id"], rule["name"], msg[:300], image, kind, int(rule["sound"]), zone, prev["id"]))
         return {"alert_id": prev["id"], "rule_id": rule["id"], "rule_name": rule["name"], "severity": sev, "kind": kind,
-                "camera": camera, "zone": zone, "message": msg, "image": image or prev["image"],
+                "camera": camera, "zone": zone, "message": msg, "image": image,
                 "badge": prev["badge"], "sound": bool(rule["sound"]), "count": len(hit), "duration_seconds": dur,
                 "upgraded": True}
 

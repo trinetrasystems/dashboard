@@ -3,8 +3,10 @@ tracks → path test. No GStreamer here: the pipeline feeds it every frame's ban
 (throw_replay.py) feeds it video files, the tests feed it made-up pictures — the same code everywhere.
 
     det = ThrowDetector(zone, cfg)            zone: the camera's zones (fractions: line, outside, band regions)
-    events = det.feed(frame_no, t, gray_crop, persons)
+    events = det.feed(frame_no, t, gray_crop, persons, colour)
         gray_crop  the band's bounding box (det.box, streammux pixels) of this frame, 8-bit grey
+        colour     optional: the same crop in colour (RGBA as the pipeline copies it, or BGR), kept for the last
+                   keep_frames frames only — for the alert picture (alert_image), never for the detection
         persons    [(left, top, width, height)] person boxes of this frame in streammux pixels (their motion is ignored)
         → [event] for every track that passed the path test on this frame (ThrowCandidate = ThrowConfirmed while the
           optional classifier is off, spec §7.4.6)
@@ -198,6 +200,7 @@ class ThrowDetector:
         self.cv2, self.np = cv2, np
         self.c = {**DEFAULTS, **(cfg or {})}
         self.camera = camera
+        self.frame = frame
         W, H = frame
         bands = Z.regions(zone or {}, "band")
         line = (zone or {}).get("line") or []
@@ -224,7 +227,7 @@ class ThrowDetector:
             self.mog.setVarInit(float(self.c["var_init"]))
         self.k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         self.tracks, self.next_id, self.n = [], 1, 0
-        self.recent = deque(maxlen=self.c["keep_frames"])                   # (frame_no, crop) for the review crops
+        self.recent = deque(maxlen=self.c["keep_frames"])                   # (frame_no, crop, colour) for the pictures
         self.stats = Counter()
         self.ms = deque(maxlen=300)
         self.debug = [] if self.c.get("debug") else None
@@ -273,7 +276,7 @@ class ThrowDetector:
         """the camera (re)connected: learn the background again before anything counts (called from any thread)"""
         self.rewarm_asked = True
 
-    def feed(self, frame_no: int, t: float, crop, persons=None):
+    def feed(self, frame_no: int, t: float, crop, persons=None, colour=None):
         if not self.ok:
             return []
         if getattr(self, "rewarm_asked", False):
@@ -282,7 +285,7 @@ class ThrowDetector:
             self.stats["rewarms"] += 1
         t0 = time.perf_counter()
         self.n += 1
-        self.recent.append((frame_no, crop))
+        self.recent.append((frame_no, crop, colour))
         spots = self._spots(crop, persons or [])
         events = []
         if spots is not None:
@@ -373,13 +376,11 @@ class ThrowDetector:
     # ── review picture: 3 crops around the track (t-1, t, t+1 at the crossing) + the band with the track ─────────
     def review_image(self, ev):
         cv2, np = self.cv2, self.np
-        frames = dict(self.recent)
+        frames = {f: g for f, g, _c in self.recent}
         cx, cy = ev["crossing_xy"]
         s = self.c["crop_px"]
         x0, y0 = self.box[0], self.box[1]
-        zone = {"line": self.line, "outside": self.outside}
-        first = Z.is_outside(tuple(ev["track"][0][1:]), zone)
-        fno = next((f for f, x, y in ev["track"] if Z.is_outside((x, y), zone) != first), ev["track"][-1][0])   # the crossing
+        fno = self._crossing_point(ev)[0]
         tiles = []
         for f in (fno - 1, fno, fno + 1):
             g = frames.get(f)
@@ -402,6 +403,64 @@ class ThrowDetector:
         w = top.shape[1]
         band = cv2.resize(band, (w, max(1, int(band.shape[0] * w / band.shape[1]))))
         return np.vstack([cv2.cvtColor(top, cv2.COLOR_GRAY2BGR), band])
+
+    def _crossing_point(self, ev):
+        """(frame, x, y) of the track's first point on the other side of the line: the object over the wall, in the air"""
+        zone = {"line": self.line, "outside": self.outside}
+        first = Z.is_outside(tuple(ev["track"][0][1:]), zone)
+        return next(((f, x, y) for f, x, y in ev["track"] if Z.is_outside((x, y), zone) != first), tuple(ev["track"][-1]))
+
+    def alert_image(self, ev, full, label: str = ""):
+        """the alert's picture (30 Nov 2026, the user): the camera's whole frame in colour (`full`, BGR, taken just after
+        the throw) with the object IN THE AIR — a round patch of the crossing frame's own colour band copy put back where
+        the object was, a ring around it — and its whole path (red, a dot a frame) + the wall line. Only drawing: no
+        detection, a few ms once per throw. No colour copy of the crossing frame kept → the ring + path on the frame."""
+        cv2, np = self.cv2, self.np
+        img = np.ascontiguousarray(full[:, :, :3]).copy()
+        H, W = img.shape[:2]
+        sx, sy = W / self.frame[0], H / self.frame[1]
+        P = lambda x, y: (int(round(x * sx)), int(round(y * sy)))
+        f, ox, oy = self._crossing_point(ev)
+        cx, cy = P(ox, oy)
+        r = int(min(60, max(18, 2.5 * math.sqrt(max(1, ev.get("area_px") or 1)))) * min(sx, sy)) or 1
+        col = next((c for fr, _g, c in self.recent if fr == f), None)
+        if col is not None and col.ndim == 3 and col.shape[2] in (3, 4):
+            R = r + 14                                                   # the patch: a little wider than the ring
+            x0, y0 = self.box[0], self.box[1]
+            rx, ry = int(round(R / sx)), int(round(R / sy))              # the patch in the crop's own pixels
+            lx, ly = int(round(ox)) - x0 - rx, int(round(oy)) - y0 - ry
+            a, b = max(0, lx), max(0, ly)
+            part = col[b:ly + 2 * ry + 1, a:lx + 2 * rx + 1]
+            if part.size:
+                part = cv2.cvtColor(part, cv2.COLOR_RGBA2BGR) if part.shape[2] == 4 else part
+                if (sx, sy) != (1, 1):
+                    part = cv2.resize(part, (max(1, round(part.shape[1] * sx)), max(1, round(part.shape[0] * sy))),
+                                      interpolation=cv2.INTER_AREA)
+                px, py = P(x0 + a, y0 + b)                               # where the part goes in the picture
+                w, h = min(part.shape[1], W - px), min(part.shape[0], H - py)
+                if w > 0 and h > 0 and px >= 0 and py >= 0:
+                    m = np.zeros((h, w), np.uint8)
+                    cv2.circle(m, (cx - px, cy - py), R, 255, -1)
+                    roi = img[py:py + h, px:px + w]
+                    roi[m > 0] = part[:h, :w][m > 0]
+        clean = img.copy()                                               # (the object, before the path is drawn on it)
+        if len(self.line) >= 2:
+            cv2.polylines(img, [np.array([P(x, y) for x, y in self.line], np.int32)], False, (0, 200, 255), 3, cv2.LINE_AA)
+        pts = np.array([P(x, y) for _f, x, y in ev["track"]], np.int32)
+        cv2.polylines(img, [pts], False, (0, 0, 0), 6, cv2.LINE_AA)
+        cv2.polylines(img, [pts], False, (0, 0, 255), 3, cv2.LINE_AA)
+        for p in pts:
+            cv2.circle(img, (int(p[0]), int(p[1])), 4, (0, 255, 255), -1, cv2.LINE_AA)
+        inner = np.zeros((H, W), np.uint8)
+        cv2.circle(inner, (cx, cy), max(1, r - 4), 255, -1)
+        img[inner > 0] = clean[inner > 0]                                # nothing drawn over the object itself
+        cv2.circle(img, (cx, cy), r, (0, 0, 0), 7, cv2.LINE_AA)
+        cv2.circle(img, (cx, cy), r, (0, 255, 255), 3, cv2.LINE_AA)
+        if label:
+            fs = max(0.6, 1.1 * min(sx, sy))
+            cv2.putText(img, label, (int(20 * sx), int(48 * sy)), cv2.FONT_HERSHEY_SIMPLEX, fs, (0, 0, 0), 6, cv2.LINE_AA)
+            cv2.putText(img, label, (int(20 * sx), int(48 * sy)), cv2.FONT_HERSHEY_SIMPLEX, fs, (255, 255, 255), 2, cv2.LINE_AA)
+        return img
 
     def summary(self):
         ms = sorted(self.ms)
@@ -446,24 +505,47 @@ if __name__ == "__main__":                                              # python
         det = ThrowDetector(zone, {"warmup": 20, **({"dirs": dirs} if dirs else {})}, camera="test")
         x0, y0, x1, y1 = det.box
         base = rng.integers(90, 130, (y1 - y0, x1 - x0)).astype(np.uint8)
-        evs = []
+        evs, obj = [], {}
         for f in range(80):
             img = cv2.add(base, rng.integers(0, 4, base.shape, dtype=np.uint8))
+            col = None
             if case == "throw" and 40 <= f < 59:                          # rises to y≈370, falls over the line (540)
                 k = f - 40
                 x, y = 500 + 22 * k, 420 + (-20 * k + 2.0 * k * k)
                 cv2.circle(img, (int(x - x0), int(y - y0)), 4, 20, -1)
+                col = cv2.cvtColor(img, cv2.COLOR_GRAY2BGRA)               # the colour copy (RGBA as the pipeline's):
+                cv2.circle(col, (int(x - x0), int(y - y0)), 4, (255, 0, 0, 255), -1)   # the object is red (RGBA order)
+                obj[f] = (int(x), int(y))
             if case in ("throw_out", "out_ignored") and 40 <= f < 59:     # from the inside (below) up over the line
                 k = f - 40
                 x, y = 500 + 22 * k, 660 - 30 * k + 0.8 * k * k
                 cv2.circle(img, (int(x - x0), int(y - y0)), 4, 20, -1)
             if case == "flash" and f == 50:
                 img = cv2.add(img, 120)                                    # headlights: the whole band at once
-            evs += det.feed(f, f / 30, img, [])
+            new = det.feed(f, f / 30, img, [], col)
+            if new and case == "throw":                                   # the picture is made at once (as the pipeline)
+                full = np.full((1080, 1920, 3), (60, 120, 40), np.uint8)   # (a green scene, taken after the throw)
+                ai = det.alert_image(new[0], full, "Thrown IN 12:00:00")
+                small = det.alert_image(new[0], cv2.resize(full, (960, 540)))   # another frame size: drawn to scale
+            evs += new
         if case == "throw":
             assert len(evs) == 1 and evs[0]["curve"] == "parabola" and evs[0]["dir"] == "in", (evs, det.summary())
             rv = det.review_image(evs[0])
             assert rv.shape[1] == 6 * det.c["crop_px"], rv.shape
+            # the alert picture: the whole colour frame, the object (red) in the air inside a yellow ring, the path drawn
+            fc, cx, cy = det._crossing_point(evs[0])
+            assert fc in obj and abs(obj[fc][0] - cx) <= 2 and abs(obj[fc][1] - cy) <= 2, (fc, cx, cy, obj.get(fc))
+            assert ai.shape == (1080, 1920, 3) and (full == (60, 120, 40)).all(), ai.shape    # the frame itself untouched
+            assert tuple(ai[int(cy), int(cx)]) == (0, 0, 255), ai[int(cy), int(cx)]           # the object, red, not drawn over
+            ring = [ai[int(cy), int(cx) + d] for d in range(16, 64)]
+            assert any(abs(int(p[0])) < 40 and p[1] > 200 and p[2] > 200 for p in ring), "no yellow ring"
+            p0 = evs[0]["track"][0]
+            assert tuple(ai[int(p0[2]), int(p0[1])]) == (0, 255, 255), ai[int(p0[2]), int(p0[1])]   # a dot of the path
+            assert (ai[600:1000, 1500:1900] == (60, 120, 40)).all()                      # far from the path + line: the scene as it was
+            assert small.shape == (540, 960, 3) and tuple(small[int(cy / 2), int(cx / 2)]) == (0, 0, 255), small[int(cy / 2), int(cx / 2)]
+            assert all(fr != fc for fr, _g, _c in det.recent)               # (it has left the 16 kept frames by now)
+            bare = det.alert_image(evs[0], full)                            # the ring + path on the frame alone
+            assert tuple(bare[int(cy), int(cx)]) == (60, 120, 40) and tuple(bare[int(p0[2]), int(p0[1])]) == (0, 255, 255)
         elif case == "throw_out":
             assert len(evs) == 1 and evs[0]["dir"] == "out", (evs, det.summary())
             assert det.review_image(evs[0]).shape[1] == 6 * det.c["crop_px"]

@@ -53,12 +53,15 @@ def main(argv=None):
     ref = None                                           # stabilise: the first frame's grey (small), the running transform
     acc = np.eye(3)
     prev = None
-    events, n = [], 0
+    events, n, pending = [], 0, []
     while True:
         ok, f = cap.read()
         if not ok:
             break
         f = cv2.resize(f, (W, H), interpolation=cv2.INTER_LINEAR)
+        for k, ev in pending:                            # the alert picture on the NEXT frame, as the pipeline draws it
+            cv2.imwrite(os.path.join(a.out, f"throw_{k}.alert.jpg"), det.alert_image(ev, f, f"Thrown {ev.get('dir', 'in').upper()} over the wall"), [cv2.IMWRITE_JPEG_QUALITY, 80])
+        pending = []
         g = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
         if a.stabilize:
             small = cv2.resize(g, (W // 2, H // 2))
@@ -74,13 +77,14 @@ def main(argv=None):
                             acc = acc @ np.vstack([m, [0, 0, 1]])    # this frame → the previous → … → the first
             prev = small
             g = cv2.warpAffine(g, acc[:2], (W, H), borderMode=cv2.BORDER_REPLICATE)
-        evs = det.feed(n, n / fps, g[y0:y1, x0:x1].copy(), [])
+        evs = det.feed(n, n / fps, g[y0:y1, x0:x1].copy(), [], None if a.stabilize else f[y0:y1, x0:x1].copy())
         for ev in evs:
             ev["video"] = os.path.basename(a.video)
             ev["t_start_s"], ev["t_end_s"] = round(ev["t_start"], 2), round(ev["t_end"], 2)
             events.append(ev)
             if a.out:
                 cv2.imwrite(os.path.join(a.out, f"throw_{len(events)}.jpg"), det.review_image(ev))
+                pending.append((len(events), ev))
         n += 1
     if a.out and det.debug is not None:
         with open(os.path.join(a.out, "tracks.jsonl"), "w") as fo:

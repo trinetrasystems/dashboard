@@ -19,7 +19,7 @@
 #fa-form { max-width: 520px; }
 .snap-thumb { border: 1px solid var(--border); border-radius: 8px; padding: 0; overflow: hidden; width: 104px; height: 58px; background: #000; cursor: zoom-in; }
 .snap-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.snap-modal { max-width: 980px; }
+.modal.snap-modal { max-width: min(1280px, 96vw); }   /* a whole camera frame (throw: the object in the air) — wider than .modal.wide */
 .snap-modal img { width: 100%; border-radius: 10px; background: #000; }
 .snap-sub { color: var(--text-muted); font-size: 16.5px; }
 .rules-table td { vertical-align: top; }

@@ -533,7 +533,13 @@ class Worker:
     def learn(self, fb):
         """a False alarm on a landing alert → its tiles' patches into the bank of the mode it was seen in"""
         np, cam = self.np, self.cams[fb["camera"]]
-        ev = self.events_by_image.get(os.path.basename(fb.get("image") or ""))
+        name = os.path.basename(fb.get("image") or "")
+        ev = self.events_by_image.get(name)
+        m = re.fullmatch(r".+_thrown-object_(\d{8}-\d{6})-(\d{3})\.jpg", name)
+        if not ev and m:                                                # a throw alert upgraded to "landed" keeps the
+            ts = datetime.strptime(m[1], "%Y%m%d-%H%M%S").strftime("%Y-%m-%dT%H:%M:%S") + "." + m[2]   # throw's picture:
+            ev = next((e for e in reversed(list(self.events_by_image.values()))                     # its landing, by the
+                       if e.get("camera") == cam.name and (e.get("throw") or {}).get("ts") == ts), None)   # throw's time
         if not ev or not ev.get("tiles_file"):
             log(f"{fb['camera']}: false alarm #{fb['alert_id']}: no landing picture of it kept (nothing to learn)")
             return
