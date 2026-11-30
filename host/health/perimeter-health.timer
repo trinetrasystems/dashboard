@@ -1,0 +1,10 @@
+[Unit]
+Description=Trinetra Perimeter: SSD health once a day (and 5 min after boot)
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*-*-* 03:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

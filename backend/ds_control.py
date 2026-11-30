@@ -854,7 +854,7 @@ def landing_status() -> list:
     out = []
     for s in load_config()["streams"]:
         z = zones.get(s["name"]) or {}
-        if not Z.regions(z, "landing"):
+        if not Z.ground_regions(z):
             continue
         st = BK.status(s["name"], z, root, str(BANKS))
         st["now"] = live.get(s["name"])
@@ -1013,8 +1013,8 @@ async def api_landing_build(request: Request):
     cfg = load_config()
     if cam not in {s["name"] for s in cfg["streams"]}:
         raise HTTPException(404, "Unknown camera")
-    if not Z.regions(load_zones().get(cam) or {}, "landing"):
-        raise HTTPException(400, f"{cam} has no landing zone: draw one on the Perimeter zones tab first")
+    if not Z.ground_regions(load_zones().get(cam) or {}):
+        raise HTTPException(400, f"{cam} has no area for the landing memory: on Perimeter zones, tick \"Also watch the ground\" on its outside / inside region (or draw a landing zone)")
     if not available():
         raise HTTPException(400, "DeepStream / the GPU is not available here")
     AUTO["pending"].pop(cam, None)

@@ -1,0 +1,8 @@
+[Unit]
+Description=Trinetra Perimeter: SSD health for the dashboard (read-only)
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 /usr/local/lib/trinetra/perimeter-ssd-health.py {{DATA}}

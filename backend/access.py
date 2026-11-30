@@ -36,7 +36,61 @@ PERMISSIONS = [
     ("logs", "Logs & Charts", "Detection history and charts (with the pictures)"),
     ("export", "Download logs", "Download the detection log as CSV (Logs & Charts page)"),
 ]   # (29 Nov 2026: the Visits and Whitelist pages were removed — their permissions with them)
-PERMISSION_KEYS = [k for k, _, _ in PERMISSIONS]
+# Trinetra-side switches (29 Nov 2026, the user): a team-only tool handed to the client. Off (default): the Trinetra team
+# only. On: the client's admins have it, and users whom an admin gives its permission (same key). Settings → Client access.
+FEATURES = [
+    ("zones", "Perimeter zones", "Draw and change the perimeter line and the regions on the camera pictures"),
+    ("landing", "Landing memory", "See, take and remove the landing memory's pictures, and update the memory"),
+    ("liveview", "Live view", "Watch every camera with its zones and detection boxes"),
+    ("health", "Jetson health", "Temperatures, memory, disk (and when it would be full), SSD wear"),
+]
+FEATURE_KEYS = [k for k, _, _ in FEATURES]
+PERMISSION_KEYS = [k for k, _, _ in PERMISSIONS] + FEATURE_KEYS   # (a feature's permission is kept while it is off)
+_FEAT = [None, set()]                                 # (mtime, the features switched on)
+
+
+def features_file():
+    import config
+    return os.path.join(config.DATA_DIR, "features.json")
+
+
+def features_on() -> set:
+    """the switched-on features (data/features.json, read again when it changes)"""
+    f = features_file()
+    try:
+        m = os.stat(f).st_mtime
+    except OSError:
+        _FEAT[0], _FEAT[1] = None, set()
+        return set()
+    if m != _FEAT[0]:
+        try:
+            on = json.load(open(f))
+            _FEAT[1] = {k for k in FEATURE_KEYS if isinstance(on, dict) and on.get(k) is True}
+        except (OSError, ValueError):
+            _FEAT[1] = set()
+        _FEAT[0] = m
+    return set(_FEAT[1])
+
+
+def set_features(changes: dict) -> set:
+    on = features_on()
+    for k, v in changes.items():
+        if k not in FEATURE_KEYS or not isinstance(v, bool):
+            raise ValueError(f"unknown switch: {k}")
+        (on.add if v else on.discard)(k)
+    f = features_file()
+    tmp = f + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump({k: k in on for k in FEATURE_KEYS}, fh)
+    os.replace(tmp, f)
+    _FEAT[0] = None
+    return features_on()
+
+
+def visible_permissions() -> list:
+    """the permissions an admin can give: the base ones + the switched-on features'"""
+    on = features_on()
+    return PERMISSIONS + [f for f in FEATURES if f[0] in on]
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
 RESERVED_IDS = {"admin", "support", "trinetra", "root", "system"}
 
@@ -48,13 +102,14 @@ PAGE_NEED = {
     "/users.html": "admin", "/alerts.html": ("live",),
     "/admins.html": "support", "/activity.html": "support", "/admin.html": "support", "/deepstream.html": "support",
     "/recordings.html": "support",
+    "/site.html": ("@zones", "@landing", "@liveview", "@health"),     # the switched-on team tools (Settings → Client access)
 }
 PAGE_LABELS = {"/alerts.html": "Alerts", "/": "Live", "/index.html": "Live", "/whitelist.html": "Whitelist", "/logs.html": "Logs & Charts",
                "/visits.html": "Visits", "/users.html": "Users", "/admins.html": "Admin Accounts",
                "/activity.html": "Activity Logs", "/admin.html": "Settings",
-               "/deepstream.html": "DeepStream", "/recordings.html": "Recordings"}
+               "/deepstream.html": "DeepStream", "/recordings.html": "Recordings", "/site.html": "Site"}
 # where a signed-in person lands: the first page they may open
-PAGE_ORDER = ["/index.html", "/alerts.html", "/logs.html", "/users.html", "/admin.html"]
+PAGE_ORDER = ["/index.html", "/alerts.html", "/logs.html", "/site.html", "/users.html", "/admin.html"]
 
 
 def _now() -> str:
@@ -268,6 +323,21 @@ class Access:
             return "any"                                   # the top bar of every page
         if path.startswith("/api/users"):
             return "admin"
+        # the team tools a switch hands to the client (29 Nov 2026) — checked before the team-only prefixes
+        if path == "/api/site/features":
+            return "any" if method == "GET" else "support"
+        if path == "/api/site/cameras":
+            return ("@zones", "@landing", "@liveview")
+        if path == "/api/admin/health":
+            return ("@health",)
+        if re.fullmatch(r"/api/ds/(zones|frame)/[A-Za-z0-9-]{1,40}", path):
+            return ("@zones",)
+        if path == "/api/ds/landing" or path.startswith("/api/ds/landing/"):
+            return ("@landing",)
+        if path == "/api/captures" and method == "POST" or re.fullmatch(r"/api/captures/[A-Za-z0-9_-]{1,64}/stop", path):
+            return ("@landing",)                           # (non-team: Normal-frames collections only — captures.py)
+        if re.fullmatch(r"/api/ds/live/[A-Za-z0-9-]{1,40}", path):
+            return ("@liveview",)
         if path.startswith(("/api/admins", "/api/audit", "/api/admin/")):
             return "support"
         if path == "/api/detections/export":
@@ -305,6 +375,10 @@ class Access:
             return True
         if role == "anonymous" or need == "support":
             return False
+        if isinstance(need, tuple) and any(p.startswith("@") for p in need):
+            on = features_on()                        # a team tool: only while its switch is on
+            keys = [p[1:] for p in need if p.startswith("@") and p[1:] in on]
+            return bool(keys) and (role == "admin" or any(k in ident["permissions"] for k in keys))
         if role == "admin":
             return True
         if need == "admin":
@@ -387,6 +461,7 @@ AUDIT_RULES = [(m, re.compile(p + "$"), c, a) for m, p, c, a in [
     ("POST", r"/api/speaker/forget", "alerts", "Removed the Bluetooth speaker"),
     ("PUT", r"/api/ds/config", "pipeline", "Changed cameras / pipeline settings"),
     ("PUT", r"/api/ds/zones/([^/]+)", "pipeline", "Drew perimeter zones"),
+    ("PUT", r"/api/site/features", "settings", "Changed client access (team tools for the client)"),
     ("POST", r"/api/ds/landing/build", "pipeline", "Built the landing memory"),
     ("POST", r"/api/ds/landing/take", "pipeline", "Took a normal frame by hand"),
     ("POST", r"/api/ds/landing/frames/remove", "pipeline", "Removed normal frames"),

@@ -1536,3 +1536,15 @@ body.sub-locked { background: var(--bg); min-height: 100vh; margin: 0; }
 .lo-grid img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; background: var(--surface-3); cursor: zoom-in; display: block; }
 .lo-grid figcaption { font-size: 13px; color: var(--text-muted); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ca-note { margin: 0 0 12px; font-size: 16.5px; }   /* Alerts → Camera Alerts (4 Nov 2026) */
+
+/* 30 Nov 2026: on a phone a button group (filters, zone tools, presets) wraps its labels instead of cutting them off
+   at a fixed height; the tab bars (.ds-tabs, .tab-seg) keep scrolling sideways */
+@media (max-width: 700px) {
+  .seg:not(.ds-tabs):not(.tab-seg) { height: auto; min-height: 40px; flex-wrap: wrap; }
+  .seg:not(.ds-tabs):not(.tab-seg) button { height: auto; min-height: 38px; padding: 6px 8px;
+    white-space: normal; line-height: 1.2; }                  /* (words stay whole: the row wraps instead) */
+  /* a button grows with its label (it was cut at a fixed height when the label wrapped); button rows wrap */
+  button.btn, a.btn, button.btn-logout, button.btn-danger { height: auto; min-height: 44px; line-height: 1.2; padding-top: 6px; padding-bottom: 6px; }
+  .pop-actions, .hn-head { flex-wrap: wrap; }
+  .ds-kv dd { min-width: 0; overflow-wrap: anywhere; }
+}

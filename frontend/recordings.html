@@ -20,21 +20,30 @@
       <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open menu" data-icon="menu"></button>
       <div class="page-title-wrap">
         <h1 class="page-title">Recordings</h1>
-        <div class="page-sub">Record cameras on this Jetson (video for labelling and staged tests, or normal-scene frames for the landing-zone model), compress + zip and send to the Trinetra laptop</div>
+        <div class="page-sub">Video from the cameras for training and staged tests: record → make frames → zip → send to the Trinetra laptop.
+          (Pictures of the normal scene for the landing memory: DeepStream → Landing memory — they stay on the Jetson.)</div>
       </div>
       <div class="head-controls">
         <button class="icon-btn" id="theme-btn" aria-label="Toggle theme" data-icon="moon"></button>
       </div>
     </header>
 
+    <div class="card rec-how">
+      <div class="ds-body lm-how">
+        <div class="lm-step"><span class="lm-num">1</span><div><b>Record video</b><br>Choose cameras and how long — now or at a time. The cameras' own video is copied (no extra load).</div></div>
+        <div class="lm-step"><span class="lm-num">2</span><div><b>Make frames</b><br>One picture every N seconds from the video, named by camera and time.</div></div>
+        <div class="lm-step"><span class="lm-num">3</span><div><b>Zip</b><br>Smaller pictures in zip parts (optionally with the video), ready for a weak 4G link.</div></div>
+        <div class="lm-step"><span class="lm-num">4</span><div><b>Send to laptop</b><br>The Trinetra laptop fetches it by itself, part by part, and checks every part.</div></div>
+      </div>
+    </div>
+
     <div class="ds-grid">
       <!-- ═══ new recording ═══ -->
       <div class="card">
-        <div class="card-head"><div class="card-title">New recording</div><span class="card-hint" id="rec-disk"></span></div>
+        <div class="card-head"><div class="card-title">1 · New video recording</div><span class="card-hint" id="rec-disk"></span></div>
         <form class="ds-body" id="rec-form" autocomplete="off">
-          <div class="seg rec-kind" id="rec-kind" role="tablist">
+          <div class="seg rec-kind" id="rec-kind" role="tablist" hidden>
             <button type="button" data-kind="video" class="active">Video</button>
-            <button type="button" data-kind="normal">Normal frames</button>
           </div>
           <div class="ds-note" id="rec-kind-note"></div>
           <div>
@@ -133,7 +142,7 @@
 
     <!-- ═══ the recordings ═══ -->
     <div class="card rec-list">
-      <div class="card-head"><div class="card-title">Recordings</div><span class="card-hint" id="rec-count"></span></div>
+      <div class="card-head"><div class="card-title">Video recordings</div><span class="card-hint" id="rec-count"></span></div>
       <div class="table-wrap">
         <table class="details">
           <thead><tr><th>Recording</th><th>1 · Video</th><th>2 · Frames</th><th>3 · Package</th><th>4 · Laptop</th></tr></thead>

@@ -56,7 +56,7 @@ class ModeDetector:
 def busy(objs_boxes, zone, w: float, h: float) -> bool:
     """anything detected in a landing zone (corners, centre or foot point of its box inside), or — no landing zone —
     anything at all. objs_boxes: [(left, top, width, height) in pixels of a w x h frame]"""
-    lands = Z.regions(zone or {}, "landing")
+    lands = Z.ground_regions(zone or {})                  # landing zones + areas with "watch the ground"
     objs_boxes = [b for b in objs_boxes if not Z.ignored(((b[0] + b[2] / 2) / w, (b[1] + b[3]) / h), zone)]  # no-detection
     if not lands:
         return bool(objs_boxes)

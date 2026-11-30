@@ -186,6 +186,12 @@ const NAV = [
     { icon: 'bell',       label: 'Alerts',          href: 'alerts.html',     need: 'live' },
     { icon: 'line-chart', label: 'Logs & Charts',   href: 'logs.html',       need: 'logs' },
   ]},
+  { section: 'Site', items: [                         // team tools a Trinetra switch hands to the client (29 Nov 2026)
+    { icon: 'map-pin',    label: 'Perimeter zones', href: 'site.html#zones',    need: '@zones' },
+    { icon: 'package',    label: 'Landing memory',  href: 'site.html#landing',  need: '@landing' },
+    { icon: 'eye',        label: 'Live view',       href: 'site.html#liveview', need: '@liveview' },
+    { icon: 'monitor',    label: 'Jetson health',   href: 'site.html#health',   need: '@health' },
+  ]},
   { section: 'Administration', items: [
     { icon: 'user',       label: 'Users',           href: 'users.html',      need: 'admin' },
   ]},
@@ -202,6 +208,11 @@ const PAGE_NEED = Object.fromEntries(NAV.flatMap(g => g.items).map(it => [it.hre
 let ME = { role: 'anonymous', permissions: [] };
 
 function can(need) {
+  if (typeof need === 'string' && need.startsWith('@')) {      // a switched-on team tool (the team uses DeepStream / Settings)
+    const k = need.slice(1);
+    return ME.role !== 'support' && ME.role !== 'anonymous' && (ME.features || []).includes(k)
+      && (ME.role === 'admin' || (ME.permissions || []).includes(k));
+  }
   if (!need || ME.role === 'support') return true;
   if (ME.role === 'anonymous' || need === 'support') return false;
   if (ME.role === 'admin') return true;
@@ -291,7 +302,7 @@ function renderSidebar() {
     ${g.section ? `<div class="nav-section">${g.section}${g.section === 'Trinetra' ? ' <span class="nav-badge">team only</span>' : ''}</div>` : ''}
     <nav class="nav">
       ${g.items.map(it => `
-        <a class="nav-item ${it.href === page ? 'active' : ''}" href="${it.href}">
+        <a class="nav-item ${it.href === page || it.href === page + location.hash ? 'active' : ''}" href="${it.href}">
           ${icon(it.icon)}<span>${it.label}</span>
         </a>`).join('')}
     </nav>`).join('');

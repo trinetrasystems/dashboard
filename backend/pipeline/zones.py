@@ -6,8 +6,12 @@ All points are fractions of the frame (0..1, x right, y down), so they hold for 
     {"line": [[x, y], ...],           # the perimeter line (wall / fence top), a polyline of 2+ points
      "outside": [x, y],               # a point on the OUTSIDE of the line (the inside is the other side)
      "regions": [{"name": "Gate A",   "kind": "watch",  "points": [...]},           # the team's custom rules decide
-                 {"name": "Near wall","kind": "near",   "points": [...]},           # a watch region the throw / loitering
-                                                                                    # logic also uses (person near the wall)
+                 {"name": "Outside", "kind": "near",   "points": [...]},           # the OUTSIDE region along the wall
+                                                                                    # (29 Nov 2026; was "near wall"): loitering,
+                                                                                    # unattended objects, the thrower
+                 {"name": "Inside",  "kind": "inside", "points": [...]},           # the INSIDE region along the wall: shows
+                                                                                    # the inside; only the thrower of a throw
+                                                                                    # out is looked for there (no alert of its own)
                  {"name": "Road",     "kind": "ignore", "points": [...]},           # never reported
                  {"name": "Band 1",   "kind": "band",   "points": [...]},           # throw band: the strip along the wall
                                                                                     # top watched for thrown objects (motion,
@@ -43,10 +47,12 @@ ZONE_PERSON = "zone-person"
 ZONE_OBJECT = "zone-object"
 PERIMETER_CLASSES = {BREACH.lower(), OUTSIDE_PERSON, OUTSIDE_OBJECT}
 PERSON_LABELS = {"person", "people", "pedestrian", "human", "outside-person"}
-KINDS = ("alert", "watch", "near", "ignore", "band", "landing")
+KINDS = ("alert", "watch", "near", "inside", "ignore", "band", "landing")
 DETECTION_KINDS = ("band", "landing")                 # for the throw / landing detection, not for person / object rules
-TEAM_KINDS = ("near", "band", "landing")              # drawn on the DeepStream page only (the client's editor keeps them)
+TEAM_KINDS = ("near", "inside", "band", "landing")              # drawn on the DeepStream page only (the client's editor keeps them)
 MAX_PER_KIND = {"band": 4, "landing": 4}
+GROUND_KINDS = ("near", "inside")                     # an outside / inside area can also be a landing-memory area
+MAX_GROUND = 6
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$")
 
 
@@ -109,9 +115,10 @@ ASPECT = 16 / 9                         # (in frame heights; x is scaled so a di
 
 
 def near_wall(p, zone) -> bool:
-    """a person standing at p (foot point, fractions of the frame) is near the wall: in a near-wall region when any is
-    drawn, else within NEAR_LINE frame heights of the perimeter line (a possible thrower, either side)"""
-    nears = regions(zone or {}, "near")
+    """a person standing at p (foot point, fractions of the frame) is near the wall — a possible thrower: in the outside
+    region ("near") or the inside region when any is drawn (a throw in is thrown from outside, a throw out from inside),
+    else within NEAR_LINE frame heights of the perimeter line"""
+    nears = regions(zone or {}, "near") + regions(zone or {}, "inside")
     if nears:
         return any(in_polygon(p, r["points"]) for r in nears)
     line = (zone or {}).get("line") or []
@@ -136,6 +143,18 @@ def regions(zone, kind=None) -> list:
         for i, pts in enumerate(zone.get(k) or [], 1):
             rs.append({"name": f"{k.title()} {i}", "kind": k, "points": pts})
     return [r for r in rs if kind is None or r.get("kind") == kind]
+
+
+def ground_regions(zone) -> list:
+    """the areas the landing memory (PatchCore) watches (29 Nov 2026): the landing zones, and the outside / inside
+    regions drawn with "Also watch the ground for objects" ("ground": true)"""
+    return [r for r in regions(zone or {}) if r["kind"] == "landing" or (r["kind"] in GROUND_KINDS and r.get("ground"))]
+
+
+def ground_side(region, zone):
+    """the side of a landing-memory area: an outside region is outside, an inside region inside (by what was drawn);
+    a landing zone by where most of its area lies (region_side)"""
+    return {"near": "outside", "inside": "inside"}.get(region.get("kind")) or region_side(region, zone)
 
 
 def ignored(p, zone) -> bool:
@@ -192,8 +211,8 @@ def describe(label: str, box, zone, frame_w: float, frame_h: float):
     lab = (label or "").strip().lower()
     names, alert, near = [], lab == BREACH.lower(), False
     for r in regions(zone):
-        if r["kind"] in ("ignore", "alert") or r["kind"] in DETECTION_KINDS:
-            continue                                  # (old no-go areas: nothing since 29 Nov 2026)
+        if r["kind"] in ("ignore", "alert", "inside") or r["kind"] in DETECTION_KINDS:
+            continue                                  # (old no-go areas: nothing since 29 Nov 2026; inside: thrower only)
         if in_polygon(foot, r["points"]):
             names.append(r["name"])
             near = near or r["kind"] == "near"
@@ -296,8 +315,15 @@ def clean(zone) -> dict:
     if len(line) == 1 or len(line) > 50:
         raise ValueError("the perimeter line needs 2–50 points")
     out = pt(zone["outside"]) if zone.get("outside") else None
+    outs = [r for r in (zone.get("regions") or []) if isinstance(r, dict) and r.get("kind") == "near" and len(r.get("points") or []) >= 3]
+    if line and not out and outs:                     # the outside side = the middle of the outside region (29 Nov 2026)
+        try:
+            pts = [pt(p) for p in outs[0]["points"]]
+            out = [round(sum(p[0] for p in pts) / len(pts), 5), round(sum(p[1] for p in pts) / len(pts), 5)]
+        except (TypeError, ValueError, KeyError):
+            out = None
     if line and not out:
-        raise ValueError("mark the outside side of the perimeter line")
+        raise ValueError("draw the outside region (or mark the outside side) so the line knows which side is outside")
     raw = regions(zone)
     if len(raw) > 40:
         raise ValueError("at most 40 regions per camera")
@@ -309,7 +335,7 @@ def clean(zone) -> dict:
         if kind == "alert":
             continue                                  # no-go areas: removed 29 Nov 2026 (dropped on the next save)
         if kind not in KINDS:
-            raise ValueError("a region is a near-wall, no-detection or watch region, a throw band or a landing zone")
+            raise ValueError("a region is an outside or inside region, a no-detection or watch region, a throw band or a landing zone")
         if not NAME_RE.match(name):
             raise ValueError(f"region name “{name[:40]}”: 1–40 letters, numbers, spaces, dots, dashes")
         if name.lower() in seen:
@@ -318,10 +344,16 @@ def clean(zone) -> dict:
         pts = [pt(p) for p in r.get("points") or []]
         if not 3 <= len(pts) <= 50:
             raise ValueError(f"region {name} needs 3–50 corners")
-        rs.append({"name": name, "kind": kind, "points": pts})
+        reg = {"name": name, "kind": kind, "points": pts}
+        if kind in GROUND_KINDS and r.get("ground"):   # the outside / inside area also watched by the landing memory
+            reg["ground"] = True
+        rs.append(reg)
     for kind, n in MAX_PER_KIND.items():
         if sum(r["kind"] == kind for r in rs) > n:
             raise ValueError(f"at most {n} {'throw bands' if kind == 'band' else 'landing zones'} per camera")
+    if sum(1 for r in rs if r["kind"] == "landing" or r.get("ground")) > MAX_GROUND:
+        raise ValueError(f"at most {MAX_GROUND} areas watched by the landing memory per camera (landing zones + areas with "
+                         "\"watch the ground\")")
     for r in rs:
         if r["kind"] == "band":
             if len(line) < 2:
@@ -380,6 +412,16 @@ if __name__ == "__main__":                            # python3 zones.py: self-t
     assert ignored((0.5, 0.5), zi) and not ignored((0.2, 0.5), zi) and describe("person", box(500, 300), zi, 1000, 1000) is None
     d = describe("person", box(500, 700), z2, 1000, 1000)
     assert d["near"] and not describe("person", box(900, 800), z2, 1000, 1000)["near"]   # near-wall flag
+    ins = {"name": "Inside", "kind": "inside", "points": [[0, 0.3], [1, 0.3], [1, 0.5], [0, 0.5]]}
+    zg = clean({"line": [[0, 0.5], [1, 0.5]], "regions": [{**near, "ground": True}, ins, land]})
+    assert [r["name"] for r in ground_regions(zg)] == ["Near wall", "Landing 1"], ground_regions(zg)   # ins: no ground
+    assert ground_side(zg["regions"][0], zg) == "outside" and ground_side({**ins, "ground": True}, zg) == "inside"
+    assert "ground" not in clean({"line": [], "regions": [{**band, "ground": True}]} if False else {"regions": [{**land, "ground": True}]})["regions"][0]
+    z3 = clean({"line": [[0, 0.5], [1, 0.5]], "regions": [near, ins]})                       # no outside point: from the region
+    assert z3["outside"][1] > 0.5 and is_outside((0.5, 0.7), z3) and not is_outside((0.5, 0.3), z3), z3["outside"]
+    d3 = describe("person", box(500, 400), z3, 1000, 1000)
+    assert d3 is None or (not d3["near"] and "Inside" not in d3["regions"])                    # inside: no alert flag
+    assert near_wall((0.5, 0.4), z3) and near_wall((0.5, 0.6), z3) and not near_wall((0.5, 0.9), z3)   # thrower: both sides
     zl = {"line": [[0.5, 0.0], [0.5, 1.0]], "outside": [0.1, 0.5]}
     assert near_wall((0.55, 0.5), zl) and near_wall((0.45, 0.9), zl) and not near_wall((0.9, 0.5), zl)   # no near region: by the line
     assert not near_wall((0.52, 0.5), {"line": zl["line"], "outside": zl["outside"], "regions": [near]}) or in_polygon((0.52, 0.5), near["points"])

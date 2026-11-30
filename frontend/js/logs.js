@@ -290,7 +290,7 @@ function hbarChartSVG(data, color) {
   let out = '';
   data.forEach(([name, v], i) => {
     const y = 20 + i * 28;
-    const w = (v / max) * 320;
+    const w = (v / max) * 270;                          // (room after the longest bar for its number)
     out += `<text x="0" y="${y + 10}" font-size="12" fill="var(--text-muted)">${escapeHtml(name)}</text>`;
     out += `<rect x="150" y="${y}" width="${w}" height="18" rx="3" fill="${colorFor(name)}" opacity="0.85"/>`;
     out += `<text x="${150 + w + 6}" y="${y + 13}" font-size="12" font-weight="600" fill="var(--text)">${v}</text>`;
@@ -301,11 +301,13 @@ function hbarChartSVG(data, color) {
 function vbarChartSVG(data, color) {
   if (data.length === 0) return `<div style="text-align:center;color:var(--text-dim);padding:30px;font-size:14px;">no data</div>`;
   const max = Math.max(...data.map(d => d[1]), 1);
-  const barW = 60; const gap = 40; const x0 = 50;
-  let out = `<line x1="${x0}" y1="160" x2="${x0 + data.length * (barW + gap)}" y2="160" stroke="var(--border)"/>`;
+  const x0 = 50, step = Math.min(100, 440 / data.length);   // every camera fits in the picture, however many
+  const barW = step * 0.6, maxCh = Math.max(3, Math.floor(step / 8.5));   // (8.5: the phone's bigger letters)
+  let out = `<line x1="${x0}" y1="160" x2="${x0 + data.length * step}" y2="160" stroke="var(--border)"/>`;
   data.forEach(([name, v], i) => {
     const h = (v / max) * 130;
-    const x = x0 + i * (barW + gap);
+    const x = x0 + i * step;
+    if (name.length > maxCh) name = name.slice(0, maxCh - 1) + '…';
     const y = 160 - h;
     out += `<rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="3" fill="${color}" opacity="0.85"/>`;
     out += `<text x="${x + barW / 2}" y="${y - 6}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">${v}</text>`;

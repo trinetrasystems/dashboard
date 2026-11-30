@@ -267,7 +267,7 @@ def _finish_normal(cap: Path, m: dict, now: datetime):
                                  "state": "done", "attempts": 0, "asked": _iso(now), "by": "the pipeline"})
     st = _normal_state(cap)
     for cam in m.get("cameras") or []:                # the landing memory is built again with these frames (by itself)
-        if ds_control.Z.regions(ds_control.load_zones().get(cam) or {}, "landing"):
+        if ds_control.Z.ground_regions(ds_control.load_zones().get(cam) or {}):
             ds_control.schedule_landing_build(cam, f"Normal frames {cap.name} {'stopped' if stop else 'finished'}", 30, force=True)
     _log(cap, f"normal frames {'stopped' if stop else 'finished'}: {len(files)} frame(s) — "
               + ", ".join(f"{c}: {v.get('kept', 0)} ({v.get('day', 0)} day, {v.get('night', 0)} night, {v.get('skipped', 0)} turn(s) skipped: something in the landing zone)"
@@ -422,7 +422,7 @@ def api_list():
             "max_minutes": MAX_MINUTES, "frame_every": FRAME_EVERY, "sizes": SIZES,
             "normal_every": NORMAL_EVERY, "normal_max_minutes": NORMAL_MAX_MINUTES, "mark_objects": MARK_OBJECTS,
             "pipeline": bool(ds_control.pid_alive()),
-            "landing": {s["name"]: bool(ds_control.Z.regions(ds_control.load_zones().get(s["name"]) or {}, "landing")) for s in cfg["streams"]},
+            "landing": {s["name"]: bool(ds_control.Z.ground_regions(ds_control.load_zones().get(s["name"]) or {})) for s in cfg["streams"]},
             "folder": os.environ.get("PERIMETER_CAPTURES_HOST", str(ROOT)),
             "captures": [summary(c) for c in _caps()]}
 
@@ -439,6 +439,8 @@ async def api_create(request: Request):
     if bad:
         raise HTTPException(400, f"Not a camera on the DeepStream page: {', '.join(bad)[:120]}")
     kind = "normal" if b.get("kind") == "normal" else "video"
+    if kind != "normal" and _role(request) != "support":     # the client (Landing memory switch): Normal frames only
+        raise HTTPException(403, "Video recordings are made by the Trinetra team")
     try:
         minutes = int(b.get("minutes"))
     except (TypeError, ValueError):
@@ -502,9 +504,16 @@ async def api_create(request: Request):
     return summary(cap)
 
 
+def _role(request) -> str:
+    ident = getattr(request.state, "ident", None) or {}
+    return ident.get("role", "anonymous")
+
+
 @router.post("/api/captures/{cid}/stop")
 def api_stop(cid: str, request: Request):
     cap = _cap(cid)
+    if _role(request) != "support" and (_read(cap / "capture.json") or {}).get("kind") != "normal":
+        raise HTTPException(403, "Video recordings are the Trinetra team's")
     with _lock:
         m = _read(cap / "capture.json", {})
         if m.get("state") == "scheduled":
@@ -620,6 +629,7 @@ def _ready_for_next(cap: Path, what: str):
 @router.post("/api/captures/{cid}/frames")
 async def api_frames(cid: str, request: Request):
     cap = _cap(cid)
+    _video_only(cap)
     b = await ds_control._body(request)
     try:
         every = int(b.get("every_s", 1))
@@ -650,9 +660,18 @@ async def api_frames(cid: str, request: Request):
     return summary(cap)
 
 
+def _video_only(cap: Path):
+    """Normal frames are the landing memory's pictures: they stay on the Jetson — never made into frames, packed or sent
+    (the user, 29 Nov 2026; DeepStream → Landing memory shows and edits them)"""
+    if (_read(cap / "capture.json") or {}).get("kind") == "normal":
+        raise HTTPException(409, "Normal frames stay on the Jetson for the landing memory (DeepStream → Landing memory): "
+                                 "they are not packed or sent to the laptop")
+
+
 @router.post("/api/captures/{cid}/pack")
 async def api_pack(cid: str, request: Request):
     cap = _cap(cid)
+    _video_only(cap)
     b = await ds_control._body(request)
     try:
         max_px, quality, part_mb = int(b.get("max_px", 1280)), int(b.get("quality", 85)), int(b.get("part_mb", 50))
@@ -690,6 +709,7 @@ async def api_pack(cid: str, request: Request):
 @router.post("/api/captures/{cid}/send")
 def api_send(cid: str, request: Request):
     cap = _cap(cid)
+    _video_only(cap)
     with _lock:
         pr = _read(cap / "pack.json") or {}
         if pr.get("state") != "done" or not (cap / "package" / "manifest.json").is_file():
@@ -827,13 +847,7 @@ def _check_takes(hand: Path, now: Optional[datetime] = None) -> dict:
     if changed:
         _write(hand / "capture.json", m)
         _refresh_counts(hand)
-        from pipeline import bank as BK
-        for cam, t in takes.items():                  # a memory already built: it takes the new frame in by itself
-            if t.get("state") == "taken" and t.get("frame") and not t.get("scheduled") and \
-                    BK.read_meta(str(ds_control.BANKS), cam, t.get("mode") or "day"):
-                t["scheduled"] = True
-                ds_control.schedule_landing_build(cam, "normal frame(s) taken by hand", 180, force=True)
-        _write(hand / "capture.json", m)
+        # (29 Nov 2026, the user: a picture taken by hand joins the memory when "Update memory now" is pressed)
     return takes
 
 
@@ -921,26 +935,51 @@ def api_take_state(camera: str):
 
 
 @router.get("/api/ds/landing/frames")
-def api_landing_frames(camera: str, mode: str = "", offset: int = 0, limit: int = 60):
-    """a camera's Normal frames, newest first: {total, day, night, frames: [{id, ts, mode, source}]}"""
+def api_landing_frames(camera: str, mode: str = "", show: str = "", offset: int = 0, limit: int = 60):
+    """a camera's Normal frames, newest first: {total, day, night, counts, frames: [{id, ts, mode, source, use}]}.
+    use (29 Nov 2026, the Landing memory tab): "memory" = the current memory was built from it, "check" = set aside to
+    set the memory's threshold, "new" = taken after the last update, "spare" = not used (more than max_images), None =
+    no memory of that mode yet. show: "" every picture · memory · new (= not in the memory yet)"""
     from pipeline import bank as BK
     if not ds_control.CAM_RE.match(camera or ""):
         raise HTTPException(404, "No such camera")
+    metas = {m: BK.read_meta(str(ds_control.BANKS), camera, m) or {} for m in ("day", "night")}
+    sets = {m: (set(x.get("frames") or []), set(x.get("check_frames") or []), x.get("built"), "frames" in x) for m, x in metas.items()}
     names = {}
     allf = BK.normal_frames(str(ROOT), camera)
-    out = []
+    out, counts = [], {"all": 0, "memory": 0, "new": 0}
     for f in reversed(allf):
+        p = Path(f["path"])
+        fid = f"{p.parent.parent.parent.name}/{p.name}"
+        used, check, built, listed = sets[f["mode"]]
+        if not built:
+            use = None
+        elif fid in used:
+            use = "memory"
+        elif fid in check:
+            use = "check"
+        elif not listed:                              # an older memory (no list): by the time it was built
+            use = "memory" if f["ts"] <= datetime.fromisoformat(built).strftime("%Y%m%d-%H%M%S") else "new"
+        elif f["ts"] > datetime.fromisoformat(built).strftime("%Y%m%d-%H%M%S"):
+            use = "new"
+        else:
+            use = "spare"
         if mode in ("day", "night") and f["mode"] != mode:
             continue
-        p = Path(f["path"])
+        counts["all"] += 1
+        counts["memory"] += use in ("memory", "check")
+        counts["new"] += use in (None, "new")
+        if show == "memory" and use not in ("memory", "check") or show == "new" and use not in (None, "new"):
+            continue
         cid = p.parent.parent.parent.name
         if cid not in names:
             cm = _read(ROOT / cid / "capture.json") or {}
             names[cid] = "taken by hand" if cm.get("hand") else (cm.get("name") or f"collection {cid}")
-        out.append({"id": f"{cid}/{p.name}", "ts": f["ts"], "mode": f["mode"], "source": names[cid]})
+        out.append({"id": fid, "ts": f["ts"], "mode": f["mode"], "source": names[cid], "use": use})
     offset, limit = max(0, int(offset)), max(1, min(int(limit), 200))
     return {"camera": camera, "total": len(out), "day": sum(1 for f in allf if f["mode"] == "day"),
-            "night": sum(1 for f in allf if f["mode"] == "night"), "offset": offset, "frames": out[offset:offset + limit]}
+            "night": sum(1 for f in allf if f["mode"] == "night"), "counts": counts, "offset": offset,
+            "frames": out[offset:offset + limit]}
 
 
 @router.get("/api/ds/landing/frame")
@@ -987,7 +1026,7 @@ async def api_landing_frames_remove(request: Request):
             _refresh_counts(cap)
     from pipeline import bank as BK
     built = bool(BK.read_meta(str(ds_control.BANKS), cam, "day") or BK.read_meta(str(ds_control.BANKS), cam, "night"))
-    if built:                                         # the memory still holds them: built again without them
-        ds_control.schedule_landing_build(cam, f"{len(paths)} normal frame(s) removed", 60, force=True)
+    # (29 Nov 2026, the user: edit the pictures, then press "Update memory now" — no build by itself after each removal;
+    #  a build already waiting for this camera still runs)
     request.state.audit_target = f"{cam}: {len(paths)} frame(s)"
-    return {"removed": len(paths), "rebuild": built}
+    return {"removed": len(paths), "rebuild": False, "update_needed": built}

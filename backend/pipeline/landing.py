@@ -18,7 +18,14 @@ threshold) → more than scene_change_frac of the zones hot = a scene change (li
   inside zone, "out" → an outside zone) AND that throw had a person near the wall → "landed": added to the throw's
   alert (alert rule *landed). A throw with no person (28 Nov 2026: no alert) → the object is an ordinary new one.
   NEW OBJECT still there after unattended_s, not from a throw → "unattended" (alert rule *unattended, Critical) —
-  people around it or not (the user, 29 Nov 2026). unattended_s comes from the dashboard's Alert settings
+  people around it or not (the user, 29 Nov 2026). People (their boxes + a margin, more below the feet for the shadow,
+  + person_halo_px = 24 px on every side: the memory's features see ~3 patches around each patch, so a person's outline
+  shows up to ~20 px past the detector's box) are blanked out of the score map first, so an object next to a person is
+  found while the person is still there; and a spot a person covered in more than half of the last 10 s is the person
+  (the detector missing them now and then), not an object (the user's 80 % rule) — judged from the people boxes of the
+  last 10 s, also for a spot that only showed up now; once a person's, it is free again only when people covered it in
+  at most 20 % of the window (he really left, ~8 s — not a few missed detections in a row); it must be seen free in
+  confirm_checks checks after that to be "new", and the unattended clock runs from then. unattended_s comes from the dashboard's Alert settings
   ("Unattended object … after N s / min"): ds/landing/alert_times.json, read again whenever it changes.
 No detection for pause_after_switch_s after a day / night switch (the bank changes; spec §7.6).
 Alerts go to the dashboard's incoming/ like any camera image (<camera>_landed-object_… / <camera>_left-object_…jpg + the
@@ -45,7 +52,17 @@ import zones as Z
 
 DEFAULTS = {"check_interval_s": 1.0, "scene_change_frac": 0.35, "person_ioa_suppress": 0.3, "match_px": 80,
             "confirm_checks": 3, "unattended_s": 60, "clear_s": 10, "owner_px": 250, "owner_s": 0,
-            "landing_window_s": 10, "pause_after_switch_s": 60, "max_candidates": 20, "max_alerts_per_day": 300}
+            "landing_window_s": 10, "pause_after_switch_s": 60, "max_candidates": 20, "max_alerts_per_day": 300,
+            # 29 Nov 2026 (the user): people are blanked out of the score map before spots are looked for (box + margin:
+            # side, top, bottom — more below the feet for the shadow); a spot a person covered in more than
+            # person_share_max of the last person_window_s is the person (a detector that misses them now and then), not
+            # an object: its unattended clock only runs while the spot is mostly free of people
+            # + person_halo_px on every side: the memory's features see ~3 patches (24 px) around each patch (layer3, 16 px
+            # cells, averaged over 3x3), so a person's outline shows up to ~20 px past the detector's box
+            "person_margin": (0.15, 0.10, 0.30), "person_halo_px": 24, "person_window_s": 10.0, "person_share_max": 0.5,
+            # hysteresis: a spot that was a person's is free again only when a person covered it in at most
+            # person_free_share of the window (he really left: ~8 s), not on a few missed detections in a row
+            "person_free_share": 0.2}
 SHM = os.environ.get("PERIMETER_SHM", "/dev/shm")
 IN_DIR = f"{SHM}/perimeter_landing"
 STATE = f"{SHM}/perimeter_landing_state.json"
@@ -63,6 +80,36 @@ def ioa(a, b):
     return ix * iy / max(1.0, (a[2] - a[0]) * (a[3] - a[1]))
 
 
+def grow(b, margin, halo=0.0):
+    """a person box (l, t, w, h) grown by the margin (side, top, bottom: fractions of its width / height) + halo px on
+    every side → (l, t, w, h)"""
+    ms, mt, mb = margin
+    return (b[0] - b[2] * ms - halo, b[1] - b[3] * mt - halo, b[2] * (1 + 2 * ms) + 2 * halo, b[3] * (1 + mt + mb) + 2 * halo)
+
+
+def person_mask(shape, people, origin, margin, scale=None, halo=0.0):
+    """bool [h, w] over the score map (its top-left = origin in frame pixels, a cell = MAP_SCALE px): True under a person
+    box grown by the margin + halo"""
+    import numpy as np
+    s = scale or BK.MAP_SCALE
+    m = np.zeros(shape, bool)
+    for b in people:
+        l, t, w, h = grow(b, margin, halo)
+        x0, y0 = max(0, int((l - origin[0]) // s)), max(0, int((t - origin[1]) // s))
+        x1, y1 = min(shape[1], int(math.ceil((l + w - origin[0]) / s))), min(shape[0], int(math.ceil((t + h - origin[1]) / s)))
+        if x1 > x0 and y1 > y0:
+            m[y0:y1, x0:x1] = True
+    return m
+
+
+def person_gap(box, people):
+    """the gap in px between a spot (l, t, r, b) and the nearest person box (l, t, w, h, ...); 0 = they overlap"""
+    if not people:
+        return None
+    return min(math.hypot(max(p[0] - box[2], 0, box[0] - (p[0] + p[2])), max(p[1] - box[3], 0, box[1] - (p[1] + p[3])))
+               for p in people)
+
+
 def box_gap(cx, cy, b):
     """distance from a point to a box (l, t, w, h); 0 inside"""
     dx = max(b[0] - cx, 0.0, cx - (b[0] + b[2]))
@@ -75,14 +122,29 @@ class Candidates:
     def __init__(self, cfg=None):
         self.c = {**DEFAULTS, **(cfg or {})}
         self.items, self.next_id = [], 1
+        self.hist = collections.deque()                            # (t, the people's grown boxes) of the last window
 
     def clear(self):
         self.items = []
+        self.hist.clear()
+
+    def share(self, box):
+        """the share of the last person_window_s's checks in which a person (grown box) covered this box"""
+        if not self.hist:
+            return 0.0
+        k = self.c["person_ioa_suppress"]
+        return sum(1 for _t, g in self.hist if max((ioa(box, p) for p in g), default=0) > k) / len(self.hist)
 
     def update(self, t, spots, people, paused=False) -> list:
         """t = seconds (monotonic); spots = [{"box": (l, t, r, b) frame px, "level", "zone", "side"}];
         people = [(l, t, w, h)] person / vehicle boxes → events [{"type": "new" | "unattended" | "gone", ...}]"""
         c, ev = self.c, []
+        grown = [grow(p, c["person_margin"], c["person_halo_px"]) for p in people]
+        if not paused:
+            self.hist.append((t, grown))
+        while self.hist and self.hist[0][0] <= t - c["person_window_s"]:
+            self.hist.popleft()
+        covered = lambda box: max((ioa(box, p) for p in grown), default=0) > c["person_ioa_suppress"]
         pairs = []
         for j, s in enumerate(spots):
             sx, sy = (s["box"][0] + s["box"][2]) / 2, (s["box"][1] + s["box"][3]) / 2
@@ -98,35 +160,49 @@ class Candidates:
             cd, s = self.items[i], spots[j]
             cd["last_seen"] = t
             cd["level"] = max(cd["level"], s["level"])
-            if max((ioa(s["box"], p) for p in people), default=0) <= c["person_ioa_suppress"] and not paused:
+            if not covered(s["box"]) and not paused:
                 cd["seen"] += 1
+                cd["seen_free"] = cd.get("seen_free", 0) + 1           # (since the spot was last a person's)
                 cd["box"] = s["box"]
+                cd["last_clean"] = t
         for j, s in enumerate(spots):
             if j in used_s or paused or len(self.items) >= c["max_candidates"]:
                 continue
-            if max((ioa(s["box"], p) for p in people), default=0) > c["person_ioa_suppress"]:
+            if covered(s["box"]):
                 continue                                           # a person / vehicle itself: never a candidate
             self.items.append({"id": self.next_id, "box": s["box"], "cx": (s["box"][0] + s["box"][2]) / 2,
                                "cy": (s["box"][1] + s["box"][3]) / 2, "first_seen": t, "last_seen": t, "seen": 1,
                                "level": s["level"], "zone": s["zone"], "side": s["side"], "confirmed": False,
-                               "unattended": False, "linked": False, "owner_last": t})
+                               "unattended": False, "linked": False, "owner_last": t, "last_clean": t,
+                               "free_since": None, "seen_free": 1})   # free below: if no person stood there
             self.next_id += 1
         keep = []
         for cd in self.items:
             if any(box_gap(cd["cx"], cd["cy"], p) <= c["owner_px"] for p in people):
                 cd["owner_last"] = t                               # someone is with it
+            # the user's 80 % rule: was a person on this spot most of the last window (a detector that misses them
+            # now and then)? Judged from the people of the last window — also for a spot that only showed up now
+            if covered(cd["box"]):
+                cd["last_seen"] = t                                # hidden under a person, not gone
+            sh = self.share(cd["box"])
+            if sh > (c["person_free_share"] if cd.get("free_since") is None else c["person_share_max"]):
+                cd["free_since"] = None                            # the person's own spot (or someone on the object):
+                cd["seen_free"] = 0                                # it must be seen again, free, before it is "new"
+            elif cd.get("free_since") is None:
+                cd["free_since"] = t
             if t - cd["last_seen"] > c["clear_s"]:
                 if cd["confirmed"]:
                     ev.append({"type": "gone", **self._pub(cd, t)})
                 continue
-            if not cd["confirmed"] and cd["seen"] >= c["confirm_checks"]:
+            if not cd["confirmed"] and cd.get("seen_free", 0) >= c["confirm_checks"] and cd.get("free_since") is not None:
                 cd["confirmed"] = True
                 ev.append({"type": "new", **self._pub(cd, t)})
-            if cd["confirmed"] and not cd["unattended"] and not cd["linked"] and t - cd["first_seen"] >= c["unattended_s"] \
+            if cd["confirmed"] and not cd["unattended"] and not cd["linked"] and cd.get("free_since") is not None \
+                    and t - cd["free_since"] >= c["unattended_s"] \
                     and (not c["owner_s"] or t - cd["owner_last"] >= c["owner_s"]) \
-                    and t - cd["last_seen"] <= 1.5 * c["check_interval_s"] + 0.5:
+                    and t - cd.get("last_clean", cd["last_seen"]) <= 1.5 * c["check_interval_s"] + 0.5:
                 cd["unattended"] = True
-                ev.append({"type": "unattended", **self._pub(cd, t)})
+                ev.append({"type": "unattended", **self._pub(cd, t), "age_s": round(t - cd["free_since"], 1)})
             keep.append(cd)
         self.items = keep
         return ev
@@ -273,6 +349,10 @@ class Cam:
         lvl = self.scorer.level(smap)
         self.levels.append(lvl)
         paused = (meta.get("mode_age_s") or 0) < self.w.c["pause_after_switch_s"] and meta.get("mode_switched")
+        people = [tuple(b[:4]) for b in meta.get("people") or []]
+        if people:                                                 # people blanked out first (box + margin): an object
+            smap = smap.copy()                                     # next to a person is still found
+            smap[person_mask(smap.shape, people, (x0, y0), self.w.c["person_margin"], halo=self.w.c["person_halo_px"])] = 0
         spots, frac = hot_spots(smap, self.scorer.zmask, self.bank.threshold, self.w.c.get("min_hot_cells", 3),
                                 (x0, y0), self.act["zones"], ignore=self.scorer.ignore)
         if frac > self.w.c["scene_change_frac"]:
@@ -281,7 +361,6 @@ class Cam:
             paused = True
         self.status = "paused (day / night switch)" if paused and meta.get("mode_switched") else \
             "scene change: not counted" if frac > self.w.c["scene_change_frac"] else "watching"
-        people = [tuple(b[:4]) for b in meta.get("people") or []]
         t = float(meta.get("mono") or time.monotonic())
         for ev in self.cands.update(t, spots, people, paused=bool(paused)):
             self.on_event(ev, meta, crop, view, smap)
@@ -295,8 +374,10 @@ class Cam:
             return
         if ev["type"] == "new":
             m = throw_match(self.w.throws.get(self.name, ()), first_wall.timestamp(), ev["side"], self.w.c["landing_window_s"])
+            gap = person_gap(ev["box"], meta.get("people") or [])
             log(f"{self.name}: NEW OBJECT {ev['cand']} in {ev['zone']} ({ev['side'] or 'no line'}) at {ev['box']}, level "
-                f"{ev['level']:.2f}" + (f" — {m[0] - first_wall.timestamp():+.1f} s from a throw {m[1]}" if m else ""))
+                f"{ev['level']:.2f}, " + (f"nearest person {gap:.0f} px" if gap is not None else "no person in view")
+                + (f" — {m[0] - first_wall.timestamp():+.1f} s from a throw {m[1]}" if m else ""))
             if not m or not m[2].get("thrower"):
                 return                                             # left there? decided after unattended_s (a throw
             self.cands.link(ev["cand"])                            # with no person near the wall is no throw alert)
@@ -500,6 +581,8 @@ class Worker:
         if 5 <= v <= 86400 and v != self.c["unattended_s"]:
             log(f"unattended object after {v:.0f} s (Alert settings)")
             self.c["unattended_s"] = v
+            for cam in self.cams.values():            # each camera's candidates keep their own copy of the settings
+                cam.cands.c["unattended_s"] = v
 
     def reload_zones(self):
         try:
@@ -764,6 +847,75 @@ def _selftest():
     for t in range(0, 90):
         ev += c.update(float(t), [spot(500, 800)] if t < 70 else [], [])
     assert [e["type"] for e in ev] == ["new", "unattended", "gone"], ev
+    import tempfile, types                                         # Alert settings' time → EVERY camera's candidates
+    w = Worker.__new__(Worker)
+    w.c, w.times_mtime, w.landing_dir = dict(DEFAULTS), None, tempfile.mkdtemp()
+    w.cams = {"a": types.SimpleNamespace(cands=Candidates(w.c)), "b": types.SimpleNamespace(cands=Candidates(w.c))}
+    json.dump({"unattended_s": 30}, open(os.path.join(w.landing_dir, "alert_times.json"), "w"))
+    w.reload_times()
+    assert w.c["unattended_s"] == 30 and all(x.cands.c["unattended_s"] == 30 for x in w.cams.values()), w.c
+    ev = []
+    for t in range(0, 40):
+        ev += w.cams["a"].cands.update(float(t), [spot(500, 800)], [])
+    assert [e["type"] for e in ev] == ["new", "unattended"] and ev[1]["t"] == 30.0, ev
+    # ── 29 Nov 2026: people blanked out + the user's 80 % rule ──
+    import random
+    rnd = random.Random(7)
+    P0 = (470, 690, 60, 130)                                       # a person standing on the spot at (500, 800)
+    c = Candidates({"unattended_s": 60})                           # detected 80 % of the time (the 20 %: their own spot
+    ev = []                                                        # shows in the map) → never new, never unattended
+    for t in range(0, 240):
+        seen = rnd.random() < 0.8
+        ev += c.update(float(t), [] if seen else [spot(500, 800)], [P0] if seen else [])
+    assert not [e for e in ev if e["type"] in ("new", "unattended")], ev
+    c = Candidates({"unattended_s": 60})                           # …and the same person with a bag 150 px beside them
+    ev = []
+    for t in range(0, 90):
+        seen = rnd.random() < 0.8
+        ev += c.update(float(t), ([] if seen else [spot(500, 800)]) + [spot(650, 800)], [P0] if seen else [])
+    un = [e for e in ev if e["type"] == "unattended"]
+    assert len(un) == 1 and abs((un[0]["box"][0] + un[0]["box"][2]) / 2 - 650) < 30 and 60 <= un[0]["t"] <= 62, ev
+    c = Candidates({"unattended_s": 60})                           # a person on the bag for 2 min (the bag hidden under
+    ev = []                                                        # them), then they leave: alert ~60 s after they left
+    for t in range(0, 250):
+        here = t < 120
+        ev += c.update(float(t), [] if here else [spot(500, 800)], [P0] if here else [])
+    un = [e for e in ev if e["type"] == "unattended"]
+    assert len(un) == 1 and 187 <= un[0]["t"] <= 190 and un[0]["age_s"] >= 60, un   # (free: share ≤ 20 %, ~8 s after)
+    strip = lambda x0, x1: {"box": (x0, 700, x1, 810), "level": 2.5, "zone": "Inside", "side": "inside"}
+    c = Candidates({"unattended_s": 30})                           # the person's outline just past their box (the
+    ev = []                                                        # memory's features reach ~20 px further): nothing
+    for t in range(0, 120):
+        ev += c.update(float(t), [strip(532, 544), strip(452, 466)], [P0])
+    assert not ev and not c.items, (ev, c.items)
+    c = Candidates({"unattended_s": 30})                           # missed 4 checks in a row (a whole-person spot, the
+    ev = []                                                        # outline too): the last 10 s say "a person" → nothing
+    for t in range(0, 200):
+        miss = 20 <= t % 40 < 24
+        ev += c.update(float(t), [spot(500, 760), strip(532, 544)] if miss else [strip(532, 544)], [] if miss else [P0])
+    assert not [e for e in ev if e["type"] in ("new", "unattended")], ev
+    c = Candidates({"unattended_s": 30})                           # a bag 70 px beside the person (past the halo): found
+    ev = []
+    for t in range(0, 45):
+        ev += c.update(float(t), [{"box": (600, 780, 630, 810), "level": 3.0, "zone": "Inside", "side": "inside"}], [P0])
+    assert [e["type"] for e in ev] == ["new", "unattended"], ev
+    for rate in (0.8, 0.7):                                        # stress: 50 four-minute stands per rate, random
+        n_un = 0                                                   # misses (the whole person + outline shows then)
+        for seed in range(50):
+            r = random.Random(seed)
+            c = Candidates({"unattended_s": 30})
+            for t in range(240):
+                seen = r.random() < rate
+                n_un += sum(e["type"] == "unattended" for e in c.update(
+                    float(t), [strip(532, 544)] + ([] if seen else [spot(500, 760)]), [P0] if seen else []))
+        assert n_un == 0, (rate, n_un)
+    mh = person_mask((60, 80), [(100, 100, 40, 80)], (0, 0), (0.15, 0.10, 0.30), scale=4, halo=24)
+    assert mh[20:55, 18:42].all() and not mh[:, 45:].any(), mh.sum()   # box + margin + 24 px on every side
+    m = person_mask((40, 60), [(100, 100, 40, 80)], (0, 0), (0.15, 0.10, 0.30), scale=4)
+    assert m[25:45, 25:35].all() if m.shape[0] > 45 else m[24:40, 25:35].all()   # the box (+ margin) is blanked
+    assert not m[:20, :].any() and not m[:, 40:].any()            # and nothing far from it
+    gb = grow((100, 100, 40, 80), (0.15, 0.10, 0.30))
+    assert abs(gb[0] - 94) < 1e-6 and abs(gb[1] - 92) < 1e-6 and abs(gb[3] - 112) < 1e-6     # more below the feet
     th = [(100.0, "in", {"dir": "in"}), (130.0, "out", {"dir": "out"})]
     assert throw_match(th, 105.0, "inside", 10)[1] == "in" and throw_match(th, 135.0, "inside", 10) is None
     assert throw_match(th, 135.0, "outside", 10)[1] == "out" and throw_match(th, 150.0, "outside", 10) is None

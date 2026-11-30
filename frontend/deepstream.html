@@ -26,6 +26,7 @@
       <button data-tab="pipeline" class="active">Pipeline</button>
       <button data-tab="cameras">Cameras</button>
       <button data-tab="zones">Perimeter zones</button>
+      <button data-tab="landing">Landing memory</button>
       <button data-tab="live">Live view</button>
     </div>
         <button class="icon-btn" id="theme-btn" aria-label="Toggle theme" data-icon="moon"></button>
@@ -44,7 +45,6 @@
           <div class="ds-actions">
             <button class="btn primary" id="ds-start">▶ Start</button>
             <button class="btn danger-ghost" id="ds-stop">■ Stop</button>
-            <button class="btn" id="ds-build" title="Build the TensorRT engine now (Start builds it too when missing)">Build engine</button>
           </div>
           <div class="ds-note" id="ds-engine-note"></div>
           <div class="table-wrap">
@@ -63,57 +63,64 @@
         </div>
         <details class="card ds-adv" id="ds-adv">
           <summary class="card-head"><div class="card-title">Advanced settings</div>
-            <span class="card-hint">detector, thresholds, day / night — set once, rarely changed</span></summary>
+            <span class="card-hint">what to look for, how sure, the load on the Jetson — the recommended values suit a perimeter wall</span></summary>
           <form class="ds-body" id="ds-settings">
-            <div class="ds-form">
-              <label class="full">Detector model <select class="ds-input" name="model" id="ds-model"></select>
+            <div class="adv-group">
+              <div class="adv-title">1 · What the cameras look for</div>
+              <label>Detector <select class="ds-input" name="model" id="ds-model"></select>
                 <small id="ds-model-help"></small></label>
-              <label>Detection threshold <input class="ds-input" name="threshold" type="number" min="0.05" max="0.95" step="0.05">
-                <small>0.05–0.95; higher = fewer, surer detections</small></label>
-              <label>One image every (s) <input class="ds-input" name="save_every_s" type="number" min="1" max="300">
-                <small>per camera and class while something is there</small></label>
-              <label>Frames skipped <input class="ds-input" name="frame_skip" type="number" min="0" max="10">
-                <small>0 = every frame; 2 = every 2nd, 3 = every 3rd (less GPU); throw cameras: always every frame</small></label>
-              <label>Detector on every <input class="ds-input" name="detect_every" type="number" min="1" max="4"> frame(s)
-                <small>1 = every frame; 2 = every 2nd (about half the detector's GPU). The tracker follows people between;
-                  every frame is still decoded for the throw detection</small></label>
-              <label>Nightly restart at <input class="ds-input" name="nightly_restart" type="time">
-                <small>a short clean restart frees memory (as Workplace Analytics); empty = off</small></label>
-              <label class="check"><input type="checkbox" name="loop_files"> Loop video files (testing)</label>
-              <div class="full ds-classes"><span class="rec-label">Classes reported <small class="muted" id="ds-classes-hint"></small></span>
-                <div class="ds-class-list" id="ds-classes"></div>
-                <small>None ticked = every class. The others are dropped inside the detector (no engine rebuild).
-                  For a COCO model: person, backpack, handbag, suitcase (+ car, motorcycle, bicycle, truck where vehicles may stand).</small></div>
-              <label>Night below colour <input class="ds-input" name="night_saturation_max" type="number" min="1" max="80">
-                <small>mean colour saturation 0–255 (an IR picture ≈ 0); default 12</small></label>
-              <label>Day / night after (s) <input class="ds-input" name="mode_hysteresis_s" type="number" min="5" max="600">
-                <small>the picture must stay so this long; default 30</small></label>
+              <div class="adv-field"><span class="rec-label">Objects reported <small class="muted" id="ds-classes-hint"></small></span>
+                <div class="seg adv-seg" id="ds-cls-preset">
+                  <button type="button" data-preset="people" title="person — every object on the ground is found by the landing memory">People only (recommended)</button>
+                  <button type="button" data-preset="bags" title="person, backpack, handbag, suitcase">People + bags</button>
+                  <button type="button" data-preset="vehicles" title="+ car, motorcycle, bicycle, truck">+ vehicles</button>
+                  <button type="button" data-preset="all">Everything</button>
+                  <button type="button" data-preset="custom">Choose…</button></div>
+                <div class="ds-class-list" id="ds-classes" hidden></div>
+                <small>Only these become detections, alerts and pictures. <b>People only</b>: loitering, climbing and the thrower come from the detector; every object left or thrown is found by the landing memory (the ground areas) — it needs no name for it. A vehicle that stops in a ground area longer than the set time is then an Unattended object too.</small></div>
+              <label>How sure before reporting <select class="ds-input" name="sure" id="ds-sure">
+                  <option value="0.55">Very sure — fewer false alarms, may miss far / dark people</option>
+                  <option value="0.40">Normal (recommended)</option>
+                  <option value="0.25">Catch more — also far / dark people, more false alarms</option>
+                  <option value="custom">Custom…</option></select></label>
+              <label id="ds-thr-wrap" hidden>Detection threshold (custom) <input class="ds-input" name="threshold" type="number" min="0.05" max="0.95" step="0.05">
+                <small>0.05–0.95: the detector's confidence a box needs</small></label>
+            </div>
+            <div class="adv-group">
+              <div class="adv-title">2 · Load on the Jetson</div>
+              <label>Detector runs on <select class="ds-input" name="detect_every">
+                  <option value="1">every frame — most GPU (1 or 2 cameras)</option>
+                  <option value="2">every 2nd frame (recommended; the tracker follows people in between)</option>
+                  <option value="3">every 3rd frame</option><option value="4">every 4th frame — least GPU</option></select>
+                <small>A throw camera's motion check still sees every frame.</small></label>
+              <label>Cameras without throw detection decode <select class="ds-input" name="frame_skip">
+                  <option value="0">every frame</option><option value="2">every 2nd frame (recommended)</option>
+                  <option value="3">every 3rd frame</option><option value="5">every 5th frame — least load</option></select></label>
+              <label>One picture saved every <select class="ds-input" name="save_every_s">
+                  <option value="2">2 s</option><option value="5">5 s (recommended)</option><option value="10">10 s</option><option value="30">30 s</option></select>
+                <small>per camera while something is seen: the Logs &amp; Charts pictures and the alert pictures</small></label>
+            </div>
+            <div class="adv-group">
+              <div class="adv-title">3 · Day and night</div>
+              <div class="ds-note">Each camera switches to its night memory by itself when its picture turns grey (IR at night) — nothing to set.</div>
+              <details class="adv-more"><summary>Fine-tune the switch</summary>
+                <label>Night when the colour is below <input class="ds-input" name="night_saturation_max" type="number" min="1" max="80">
+                  <small>mean colour 0–255 (an IR picture ≈ 0); default 12</small></label>
+                <label>…for at least (s) <input class="ds-input" name="mode_hysteresis_s" type="number" min="5" max="600">
+                  <small>default 30: a passing headlight does not switch it</small></label></details>
+            </div>
+            <div class="adv-group">
+              <div class="adv-title">4 · Upkeep</div>
+              <label>Daily clean restart at <input class="ds-input" name="nightly_restart" type="time">
+                <small>a few seconds' restart that frees memory (recommended 00:00); empty = never</small></label>
+              <label class="check"><input type="checkbox" name="loop_files"> Test videos play in a loop (testing only)</label>
             </div>
             <div class="pop-actions"><span class="form-result" id="ds-settings-msg"></span><span class="spacer"></span>
+              <button class="btn ghost" type="button" id="ds-reco">Use the recommended values</button>
               <button class="btn primary" type="submit">Save settings</button></div>
           </form>
         </details>
       </div>
-    </div>
-    <div class="card" style="margin-top:16px" id="land-card">
-      <div class="card-head"><div class="card-title">Landing detection <span class="card-hint">PatchCore: new objects in the landing zones, against pictures of the normal scene</span></div></div>
-      <div class="ds-note land-steps" id="land-note"><b>How to set it up, per camera</b> (the camera fixed, the pipeline running):
-        <ol><li><b>Draw the landing zones</b> on the Perimeter zones tab: the ground inside the wall, and outside if the camera sees it.</li>
-        <li>Press <b>Collect normal frames</b>: the pipeline takes one picture every 3 min for 3 days, day and night, by itself.
-          A picture with a person or a new object in a landing zone is skipped (parked vehicles are fine). You do nothing.</li>
-        <li><b>The memory builds by itself</b> when the collection ends, and then watches. Ready for day and night = done.</li></ol>
-        Why not one picture: the memory treats everything it has never seen as a new object — the sun moving, shadows, clouds,
-        rain, IR at night. 20 pictures of day or of night are the minimum to start; 3 days is best (it uses up to 300 per mode, spread
-        over the time). <b>Take one now</b> adds one picture at once (a light or weather the collection missed); <b>See frames</b>
-        shows them all: remove any with a person or a bag in it. Zones changed, frames added or removed: the memory follows by itself.
-        After moving the camera: delete the old collections (Recordings) and collect again.</div>
-      <div class="table-wrap">
-        <table class="details"><thead><tr><th>Camera</th><th>Landing zones</th><th>Normal frames</th><th>Day memory</th><th>Night memory</th><th></th></tr></thead>
-          <tbody id="land-body"><tr><td colspan="6" class="empty">loading…</td></tr></tbody></table>
-      </div>
-      <div class="card-head" style="border-top:1px solid var(--border)" id="land-job-head" hidden><div class="card-title">Build</div>
-        <span class="card-hint" id="land-job-title"></span></div>
-      <pre class="ds-log" id="land-job" hidden></pre>
     </div>
     <div class="card" style="margin-top:16px">
       <div class="card-head"><div class="card-title">Log <span class="card-hint" id="ds-log-file"></span></div>
@@ -145,6 +152,64 @@
   </section>
 
   <!-- ═══ Live view ═══ -->
+  <!-- ═══ Landing memory (PatchCore) — 29 Nov 2026 ═══ -->
+  <section class="ds-panel" id="tab-landing" hidden>
+    <div class="card lm-intro">
+      <div class="card-head"><div class="card-title">Landing memory <span class="card-hint">finds anything new lying in a landing zone — a thrown packet, a left bag</span></div>
+        <select class="ds-input" id="lm-cam" aria-label="Camera"></select></div>
+      <div class="ds-body lm-how">
+        <div class="lm-step"><span class="lm-num">1</span><div><b>Pictures of the normal scene</b><br>
+          The memory learns what the landing zones look like when nothing is there — sun, shade, rain, IR at night.
+          Collect them for a few days by themselves, or take one now.</div></div>
+        <div class="lm-step"><span class="lm-num">2</span><div><b>Check them</b><br>
+          Every picture must be normal: remove any with a person, a bag or anything that does not belong there.</div></div>
+        <div class="lm-step"><span class="lm-num">3</span><div><b>Update the memory</b><br>
+          Press <b>Update memory now</b>: a few minutes; the cameras keep running and the new memory is used at once.</div></div>
+      </div>
+      <div class="ds-body" id="lm-empty" hidden></div>
+    </div>
+    <div class="lm-grid" id="lm-main" hidden>
+      <div class="card">
+        <div class="card-head"><div class="card-title">1 · Pictures</div><span class="card-hint" id="lm-zones"></span></div>
+        <div class="ds-body">
+          <div class="lm-counts" id="lm-counts"></div>
+          <div id="lm-collect"></div>
+          <div id="lm-take-state"></div>
+          <div class="ds-actions">
+            <button class="btn" id="lm-collect-btn" title="The running pipeline takes one picture every few minutes, for days, by itself">● Collect automatically…</button>
+            <button class="btn" id="lm-take" title="One picture now (when nobody is in a landing zone)">📷 Take a picture now</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div class="card-title">3 · Memory</div><span class="card-hint" id="lm-now"></span></div>
+        <div class="ds-body">
+          <div class="lm-modes" id="lm-modes"></div>
+          <div class="ds-note" id="lm-changes"></div>
+          <div class="ds-actions"><button class="btn primary lg" id="lm-update">⟳ Update memory now</button></div>
+          <pre class="ds-log" id="lm-job" hidden></pre>
+        </div>
+      </div>
+    </div>
+    <div class="card" id="lm-gallery-card" style="margin-top:16px" hidden>
+      <div class="card-head"><div class="card-title">2 · Check the pictures</div>
+        <span class="card-hint">click a picture to see it whole · tick the ones that are not normal, then Remove</span></div>
+      <div class="ds-body">
+        <div class="fr-bar">
+          <div class="seg small" id="lm-show"><button type="button" data-show="" class="active">All</button>
+            <button type="button" data-show="memory">In the memory</button><button type="button" data-show="new">Not in it yet</button></div>
+          <div class="seg small" id="lm-mode"><button type="button" data-mode="" class="active">Day + night</button>
+            <button type="button" data-mode="day">Day</button><button type="button" data-mode="night">Night</button></div>
+          <span class="muted" id="lm-count"></span><span class="spacer"></span>
+          <button type="button" class="btn sm ghost" id="lm-all">Select all shown</button>
+          <button type="button" class="btn sm ghost" id="lm-none" hidden>Clear selection</button>
+          <button type="button" class="btn sm danger-ghost" id="lm-remove" disabled>Remove selected</button></div>
+        <div class="fr-grid" id="lm-grid"></div>
+        <div class="fr-more"><button type="button" class="btn sm" id="lm-more" hidden>Show more</button></div>
+      </div>
+    </div>
+  </section>
+
   <section class="ds-panel" id="tab-live" hidden>
     <div class="card">
       <div class="card-head"><div class="card-title">Live view</div>
@@ -261,26 +326,12 @@
   </form>
 </div>
 
-<div class="modal-backdrop" id="fr-modal" hidden>
-  <div class="modal form fr-modal">
-    <div class="card-head"><h2 class="card-title" id="fr-title">Normal frames</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
-    <div class="ds-note">The memory treats <b>everything</b> in these pictures as normal. Remove any with a person, a bag or anything that
-      does not belong there (tick it, then Remove): the memory is built again without them by itself. Click a picture to see it whole.</div>
-    <div class="fr-bar"><div class="seg small" id="fr-mode"><button type="button" data-mode="" class="active">All</button>
-      <button type="button" data-mode="day">Day</button><button type="button" data-mode="night">Night</button></div>
-      <span class="muted" id="fr-count"></span><span class="spacer"></span>
-      <button type="button" class="btn sm ghost" id="fr-none" hidden>Clear selection</button>
-      <button type="button" class="btn sm danger-ghost" id="fr-remove" disabled>Remove selected</button></div>
-    <div class="fr-grid" id="fr-grid"></div>
-    <div class="fr-more"><button type="button" class="btn sm" id="fr-more" hidden>Show more</button></div>
-  </div>
-</div>
-
 <div class="toast" id="toast" hidden></div>
 
 <script src="js/shell.js"></script>
 <script src="js/api.js"></script>
 <script src="js/zone-editor.js"></script>
 <script src="js/deepstream.js"></script>
+<script src="js/landing.js"></script>
 </body>
 </html>

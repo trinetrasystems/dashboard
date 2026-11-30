@@ -1195,6 +1195,7 @@ async def housekeeping_loop():
         try:
             await asyncio.to_thread(housekeeping.disk_guard)
             if n % 6 == 0:
+                await asyncio.to_thread(housekeeping.record_disk)      # one disk-use line a day (Jetson health)
                 await asyncio.to_thread(housekeeping.retention)
                 await asyncio.to_thread(ACCESS.prune)
                 await asyncio.to_thread(_prune_observations)
@@ -2107,7 +2108,7 @@ def _cameras_and_regions() -> dict:
     zones = ds_control.load_zones()
     from pipeline import zones as Z
     return {s["name"]: [{"name": r["name"], "kind": r["kind"]} for r in Z.regions(zones.get(s["name"]) or {})
-                        if r["kind"] not in ("ignore",) + Z.DETECTION_KINDS] for s in cfg["streams"]}
+                        if r["kind"] not in ("ignore", "inside", "alert") + Z.DETECTION_KINDS] for s in cfg["streams"]}
 
 
 @app.get("/api/alert-rules")
@@ -2579,7 +2580,37 @@ def api_me(request: Request):
             "support_enabled": bool(config.SUPPORT_PASSWORD),
             "first_page": ACCESS.first_page(ident) if ident["role"] != "anonymous" else None,
             "idle_minutes": config.IDLE_MINUTES,
-            "all_permissions": [{"key": k, "label": l, "help": h} for k, l, h in access.PERMISSIONS]}
+            "features": sorted(access.features_on()),        # the team tools switched on for the client
+            "all_permissions": [{"key": k, "label": l, "help": h} for k, l, h in access.visible_permissions()]}
+
+
+# ─── Client access (29 Nov 2026): Trinetra-side switches that hand a team tool to the client ─────────────────────
+@app.get("/api/site/features")
+def api_site_features():
+    on = access.features_on()
+    return {"features": [{"key": k, "label": l, "help": h, "on": k in on} for k, l, h in access.FEATURES]}
+
+
+@app.put("/api/site/features")
+async def api_site_features_set(request: Request):
+    body = await read_json(request)
+    if not isinstance(body, dict) or not body:
+        raise HTTPException(400, "Send {switch: true / false}")
+    try:
+        on = access.set_features(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    request.state.audit_target = ", ".join(f"{k} {'on' if v else 'off'}" for k, v in body.items())
+    return {"features": [{"key": k, "label": l, "help": h, "on": k in on} for k, l, h in access.FEATURES]}
+
+
+@app.get("/api/site/cameras")
+def api_site_cameras():
+    """the cameras for the client's Site page: names only (never their addresses or passwords)"""
+    st = (ds_control.read_json(ds_control.STATE, {}) or {}) if ds_control.pid_alive() else {}
+    online = {x.get("name"): bool(x.get("online")) for x in st.get("streams") or []}
+    return {"running": bool(st), "cameras": [{"name": c["name"], "enabled": c["enabled"], "online": online.get(c["name"], False)}
+                                              for c in ds_control.load_config()["streams"]]}
 
 
 @app.post("/api/me/password")
@@ -2884,6 +2915,12 @@ def api_audit(date_from: Optional[str] = None, date_to: Optional[str] = None, ca
 @app.get("/api/admin/storage")
 def admin_storage():
     return housekeeping.storage_stats()
+
+
+@app.get("/api/admin/health")
+def admin_health():
+    """Settings → Jetson health (the Trinetra team): temperatures, memory, disk + when it would be full, SSD wear"""
+    return housekeeping.health()
 
 
 @app.get("/api/admin/config")

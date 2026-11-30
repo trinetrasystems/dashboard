@@ -15,10 +15,11 @@ function msg(id, text, ok) { const el = $(id); el.className = `form-result ${ok 
 function showTab(t) {
   S.tab = t;
   document.querySelectorAll('#ds-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
-  ['pipeline', 'cameras', 'zones', 'live'].forEach(x => { $(`tab-${x}`).hidden = x !== t; });
+  ['pipeline', 'cameras', 'zones', 'landing', 'live'].forEach(x => { $(`tab-${x}`).hidden = x !== t; });
   history.replaceState(null, '', `#${t}${t === 'zones' && S.zcam ? '=' + S.zcam : ''}`);
   if (t === 'zones') openZones(S.zcam);
   if (t === 'live') renderLive();
+  if (t === 'landing') loadLanding(true);
   if (t === 'pipeline') loadLog();
 }
 
@@ -44,153 +45,7 @@ function landCell(l) {
 }
 const DIR_TEXT = { both: 'in + out', in: 'in only', out: 'out only' };
 
-async function loadLanding() {
-  let d;
-  try { d = await apiGet('/api/ds/landing'); } catch (_) { return; }
-  const busy = d.job && d.job.status === 'running';
-  const memo = (m, mode) => !m ? '<span class="muted">not built</span>'
-    : `<span class="tag ${m.fits ? 'on_desk' : m.covered && m.covered.length ? 'warn' : 'bad'}">${m.fits ? 'Ready' : m.covered && m.covered.length ? 'Partly ready' : 'Zones changed'}</span>
-       ${m.missing && m.missing.length ? `<div class="who-sub">watching ${escapeHtml(m.covered.join(', ') || 'none')} · <b>${escapeHtml(m.missing.join(', '))}</b> not in it yet</div>` : ''}
-       <div class="who-sub">${m.images} frames · built ${escapeHtml(fmtBuilt(m.built))}${m.objects_found_pct != null ? ` · test objects found ${m.objects_found_pct}%` : ''}${m.false_alarms_learnt ? ` · ${m.false_alarms_learnt} false alarm(s) learnt` : ''}</div>
-       ${m.new ? `<div class="who-sub">${m.new} newer frame(s) not in it yet</div>` : ''}`;
-  S.land = d.cameras;
-  $('land-body').innerHTML = d.cameras.length ? d.cameras.map(c => {
-    const enough = c.frames.day >= 20 || c.frames.night >= 20, col = c.collecting, cam = escapeHtml(c.camera);
-    return `<tr data-cam="${cam}"><td><div class="who-name">${cam}</div>${c.enabled ? '' : '<div class="who-sub">off</div>'}<div class="land-now">${landCell(c.now)}</div></td>
-      <td>${c.zones.map(z => `<div>${escapeHtml(z.name)} <span class="muted">${z.side ? SIDE[z.side] : 'no perimeter line'}</span></div>`).join('')}<div class="who-sub">${c.tiles} tiles</div></td>
-      <td class="nf-cell">${nfQuality(c, 'day')}${nfQuality(c, 'night')}${col ? collectCell(col) : ''}${takeCell(c.take)}</td>
-      <td class="land-memo">${memo(c.modes.day)}</td><td class="land-memo">${memo(c.modes.night)}</td>
-      <td class="land-acts"><div class="land-acts-in">${(d.pending || {})[c.camera] ? `<div class="who-sub" data-pending="${cam}">builds by itself in ${d.pending[c.camera].in_s} s — ${escapeHtml(d.pending[c.camera].reason)}</div>` : ''}
-        ${col ? '' : `<button class="btn sm${enough ? '' : ' primary'}" data-collect="${cam}" title="The pipeline takes one picture every few minutes for days, by itself">Collect normal frames</button>`}
-        <button class="btn sm" data-take="${cam}"${c.take && c.take.state === 'waiting' ? ' disabled' : ''} title="One picture now (when nobody is in a landing zone)">Take one now</button>
-        <button class="btn sm ghost" data-frames="${cam}"${c.frames.day + c.frames.night ? '' : ' disabled'} title="See every normal frame; remove the ones that are not normal">See frames</button>
-        <button class="btn sm${enough && !c.modes.day && !c.modes.night ? ' primary' : ''}" data-land="${cam}"${busy || !enough ? ' disabled' : ''}
-        title="${enough ? 'Build the day and night memory from the Normal frames now (a few minutes; the pipeline keeps running)' : 'Collect normal frames first: at least 20 of day or of night'}">Build landing memory</button></div></td></tr>`;
-  }).join('') : '<tr><td colspan="6" class="empty">No camera has a landing zone — draw one on the Perimeter zones tab (Landing zone).</td></tr>';
-  const j = d.job, pre = $('land-job');
-  $('land-job-head').hidden = pre.hidden = !j;
-  if (j) {
-    $('land-job-title').textContent = `${j.action} · ${j.status}${j.error ? ' — ' + j.error : ''}`;
-    const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
-    pre.textContent = j.lines.join('\n'); if (atEnd) pre.scrollTop = pre.scrollHeight;
-  }
-}
-/* Normal frames of one mode: count, how long they are spread over, and whether that is enough */
-const fmtHours = (h) => h >= 48 ? `${Math.round(h / 24)} days` : h >= 1 ? `${Math.round(h)} h` : `${Math.round(h * 60)} min`;
-function nfQuality(c, mode) {
-  const n = c.frames[mode], h = (c.span_h || {})[mode] || 0, name = mode === 'day' ? 'Day' : 'Night';
-  let tag = 'bad', text = n ? `${20 - n} more needed` : 'none yet';
-  if (n >= 20) { tag = 'warn'; text = 'enough to start'; }
-  if (n >= 20 && h < 20) { tag = 'warn'; text = `only ${fmtHours(h)} of light: collect longer`; }
-  else if (n >= 100) { tag = 'on_desk'; text = 'good'; }
-  return `<div class="nf-line"><span class="mono"><b>${name}</b> ${n.toLocaleString()}</span>${n > 1 ? `<span class="muted">over ${fmtHours(h)}</span>` : ''}
-    <span class="tag ${tag}" data-q="${mode}">${escapeHtml(text)}</span></div>`;
-}
-function collectCell(col) {
-  if (col.state === 'scheduled') return `<div class="who-sub">collection starts ${escapeHtml(fmtBuilt(col.start))}</div>`;
-  const total = (new Date(col.end) - new Date(col.start)) / 1000, left = Math.max(0, (new Date(col.end) - Date.now()) / 1000);
-  const p = total ? Math.round(100 * (total - left) / total) : 0;
-  return `<div class="nf-line" style="margin-top:6px"><span class="tag on_desk" data-collecting><span class="rec-live"></span>Collecting</span>
-      <span class="muted">until ${escapeHtml(fmtBuilt(col.end))} · one every ${col.every_s / 60} min</span></div>
-    <div class="bar" style="margin:4px 0"><span class="good" style="width:${p}%"></span></div>
-    <div class="who-sub">${col.kept} taken${col.skipped ? ` · ${col.skipped} turn(s) skipped (something in a landing zone)` : ''}${S.status && !S.status.running ? ' · <span style="color:var(--red)">the pipeline is not running: nothing is taken</span>' : ''}
-      · <a href="#" data-stopcol="${escapeHtml(col.id)}">Stop</a></div>`;
-}
-function takeCell(t) {
-  if (!t) return '';
-  const age = (Date.now() - new Date(t.asked)) / 1000;
-  if (t.state === 'waiting') return '<div class="who-sub" data-take-state="waiting">Taking a picture… (when nobody is in a landing zone)</div>';
-  if (age > 600) return '';
-  if (t.state === 'taken') return `<div class="who-sub" data-take-state="taken" style="color:var(--green)">✓ Picture taken (${escapeHtml(t.mode || '')})</div>`;
-  return '<div class="who-sub" data-take-state="not" style="color:var(--red)">✗ No picture: a person or object stayed in a landing zone for 90 s, or the camera is offline — try again in a few minutes</div>';
-}
-
-/* Collect normal frames: a Normal-frames recording of the chosen cameras (the Recordings page shows it too) */
-function openCollect(cam) {
-  const f = $('nf-form').elements, cams = (S.land || []).map(c => c.camera);
-  $('nf-cams').innerHTML = cams.map(c => `<label><input type="checkbox" name="cam" value="${escapeHtml(c)}"${c === cam ? ' checked' : ''}> ${escapeHtml(c)}</label>`).join('');
-  $('nf-every').innerHTML = (S.nfEvery || [60, 120, 180, 300, 600]).map(n => `<option value="${n}"${n === 180 ? ' selected' : ''}>${n / 60} min${n === 180 ? ' (recommended)' : ''}</option>`).join('');
-  f.minutes.value = '4320'; $('nf-msg').textContent = ''; $('nf-msg').className = 'form-result';
-  nfSum(); $('nf-modal').hidden = false;
-}
-function nfSum() {
-  const f = $('nf-form').elements, n = Math.round(Number(f.minutes.value) / (Number(f.every_s.value) / 60));
-  $('nf-sum').innerHTML = `About <b>${n.toLocaleString()} pictures</b> per camera (roughly half day, half night), ~${Math.max(1, Math.round(n * 0.45 / 1024))} GB. ` +
-    'Keep the pipeline running and the camera where it is. You can stop it early: the memory is then built from what was taken.';
-}
-async function startCollect(e) {
-  e.preventDefault();
-  const f = $('nf-form').elements, cams = [...$('nf-cams').querySelectorAll('input:checked')].map(x => x.value);
-  if (!cams.length) { msg('nf-msg', 'Choose at least one camera', false); return; }
-  try {
-    await apiPost('/api/captures', { kind: 'normal', cameras: cams, minutes: Number(f.minutes.value), every_s: Number(f.every_s.value),
-                                     name: 'Landing memory' });
-    $('nf-modal').hidden = true; toast(`Collecting normal frames of ${cams.join(', ')}`);
-  } catch (err) { msg('nf-msg', err.message, false); return; }
-  loadLanding();
-}
-async function stopCollect(id) {
-  if (!confirm('Stop collecting normal frames now? The memory is then built from the frames taken so far.')) return;
-  try { await apiPost(`/api/captures/${encodeURIComponent(id)}/stop`, {}); toast('Collection stopped'); } catch (e) { toast(e.message); }
-  loadLanding();
-}
-async function takeNow(cam) {
-  try { await apiPost('/api/ds/landing/take', { camera: cam }); toast(`Taking a picture of ${cam}…`); } catch (e) { toast(e.message); return; }
-  loadLanding();
-  const t0 = Date.now(), poll = setInterval(async () => {          // quicker than the card's 5 s while it waits
-    let t; try { t = await apiGet(`/api/ds/landing/take?camera=${encodeURIComponent(cam)}`); } catch (_) { return; }
-    if (t.state !== 'waiting' || Date.now() - t0 > 120000) {
-      clearInterval(poll); loadLanding();
-      toast(t.state === 'taken' ? `Picture of ${cam} taken (${t.mode})` : `No picture of ${cam}: a person or object stayed in a landing zone, or the camera is offline`);
-    }
-  }, 2000);
-}
-
-/* See frames: every Normal frame of a camera, newest first; tick and Remove the ones that are not normal */
-const FR = { cam: null, mode: '', items: [], total: 0, sel: new Set() };
-async function openFrames(cam) {
-  Object.assign(FR, { cam, mode: '', items: [], total: 0, sel: new Set() });
-  document.querySelectorAll('#fr-mode button').forEach(b => b.classList.toggle('active', !b.dataset.mode));
-  $('fr-title').textContent = `Normal frames — ${cam}`;
-  $('fr-modal').hidden = false; await frLoad(true);
-}
-const frTs = (ts) => `${Number(ts.slice(6, 8))} ${new Date(2000, Number(ts.slice(4, 6)) - 1, 1).toLocaleString('en-GB', { month: 'short' })} ${ts.slice(9, 11)}:${ts.slice(11, 13)}`;
-async function frLoad(reset) {
-  if (reset) { FR.items = []; $('fr-grid').innerHTML = '<div class="empty">loading…</div>'; }
-  let d; try { d = await apiGet(`/api/ds/landing/frames?camera=${encodeURIComponent(FR.cam)}&mode=${FR.mode}&offset=${FR.items.length}&limit=60`); }
-  catch (e) { $('fr-grid').innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`; return; }
-  FR.items.push(...d.frames); FR.total = d.total;
-  $('fr-count').textContent = `${d.day.toLocaleString()} day · ${d.night.toLocaleString()} night${FR.mode ? ` · showing ${FR.mode}` : ''}`;
-  const url = (f, full) => `/api/ds/landing/frame?camera=${encodeURIComponent(FR.cam)}&id=${encodeURIComponent(f.id)}${full ? '&full=1' : ''}`;
-  $('fr-grid').innerHTML = FR.items.length ? FR.items.map(f => `<div class="fr-item${FR.sel.has(f.id) ? ' sel' : ''}" data-id="${escapeHtml(f.id)}">
-      <a href="${url(f, true)}" target="_blank" rel="noopener"><img loading="lazy" src="${url(f)}" alt=""></a>
-      <label class="fr-cap"><input type="checkbox"${FR.sel.has(f.id) ? ' checked' : ''}> ${escapeHtml(frTs(f.ts))}<span class="spacer"></span>
-        <span class="tag ${f.mode === 'night' ? 'dept' : 'warn'}">${f.mode}</span></label>
-      <div class="who-sub" style="padding:0 8px 6px">${escapeHtml(f.source)}</div></div>`).join('')
-    : '<div class="empty">No normal frames yet.</div>';
-  $('fr-more').hidden = FR.items.length >= FR.total;
-  frSel();
-}
-function frSel() {
-  $('fr-remove').disabled = !FR.sel.size; $('fr-none').hidden = !FR.sel.size;
-  $('fr-remove').textContent = FR.sel.size ? `Remove selected (${FR.sel.size})` : 'Remove selected';
-}
-async function frRemove() {
-  const n = FR.sel.size;
-  if (!n || !confirm(`Remove ${n} normal frame(s) of ${FR.cam}? They are deleted; the landing memory is built again without them by itself.`)) return;
-  try {
-    const r = await apiPost('/api/ds/landing/frames/remove', { camera: FR.cam, ids: [...FR.sel] });
-    toast(`${r.removed} frame(s) removed${r.rebuild ? ' — the memory is built again in a minute' : ''}`);
-  } catch (e) { toast(e.message); return; }
-  FR.sel.clear(); await frLoad(true); loadLanding();
-}
-
-const fmtBuilt = (iso) => { if (!iso) return ''; const d = new Date(iso); return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })} ${hhmm(iso)}`; };
-async function buildLanding(cam) {
-  if (!confirm(`Build the landing memory of ${cam} from its Normal frames now? A few minutes per mode (day, night); the pipeline keeps running.`)) return;
-  try { await apiPost('/api/ds/landing/build', { camera: cam }); toast(`Building the landing memory of ${cam}…`); } catch (e) { toast(e.message); }
-  loadLanding();
-}
+/* the Landing memory tab: js/landing.js (29 Nov 2026) */
 
 async function loadStatus() {
   try { S.status = await apiGet('/api/ds/status'); } catch (e) { return; }
@@ -207,14 +62,14 @@ async function loadStatus() {
          sub = st.exit_reason && !['stop', 'eos'].includes(st.exit_reason) ? `last run ended: ${st.exit_reason} — see the log` : 'not running'; }
   dot.className = `ds-dot ${cls}`; $('ds-state').textContent = text; $('ds-state-sub').textContent = sub;
   $('ds-start').textContent = st.running ? '↻ Restart' : '▶ Start';
-  $('ds-start').disabled = busy || !st.available; $('ds-build').disabled = busy || !st.available;
+  $('ds-start').disabled = busy || !st.available;
   $('ds-stop').disabled = !(st.running || busy || st.intent);
   const e = st.engine, note = $('ds-engine-note');
   note.className = 'ds-note';
   if (!st.cameras) { note.className = 'ds-note warn'; note.textContent = 'No camera switched on yet: add one on the Cameras tab, then draw its zones.'; }
   else if (!st.model) { note.className = 'ds-note warn'; note.textContent = 'No detector model found (data folder ds/models: <name>.onnx + <name>.labels.txt).'; }
   else if (e && e.ready) note.textContent = `Engine ready: ${st.model} for up to ${e.size} camera(s).`;
-  else if (e) note.textContent = `Start builds the TensorRT engine of ${st.model} for ${e.size} camera(s) first — one time, about ${e.minutes} min.`;
+  else if (e) note.textContent = `Start first builds the detector engine of ${st.model} for ${e.size} camera(s) by itself — one time, about ${e.minutes} min (Progress shows it).`;
   const missing = (S.cfg?.streams || []).filter(s => s.enabled && !st.zones_drawn.includes(s.name)).map(s => s.name);
   if (st.cameras && missing.length) { note.className = 'ds-note warn'; note.textContent += ` No zones drawn for ${missing.join(', ')}: nothing is reported from ${missing.length > 1 ? 'them' : 'it'} (Perimeter zones tab).`; }
   if ((st.throw_no_band || []).length) { note.className = 'ds-note warn'; note.textContent += ` Throw detection is on for ${st.throw_no_band.join(', ')} but no throw band is drawn (Perimeter zones tab → Throw band).`; }
@@ -231,10 +86,18 @@ async function loadStatus() {
   if (job) { $('ds-job-title').textContent = `${job.action} · ${job.status}${job.error ? ' — ' + job.error : ''}`;
              const pre = $('ds-job'), atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
              pre.textContent = job.lines.join('\n'); if (atEnd) pre.scrollTop = pre.scrollHeight; }
-  const h = st.health || {};
+  const h = st.health || {}, hl = S.health || {}, t = hl.temps || {};
+  const tc = (v) => v == null ? '?' : `<span style="color:var(--${v >= 85 ? 'red' : v >= 75 ? 'amber' : 'text'})">${Math.round(v)} °C</span>`;
   $('ds-health').innerHTML = `<dt>Memory free</dt><dd>${h.mem_available_gb ?? '?'} of ${h.mem_total_gb ?? '?'} GB</dd>
-    <dt>Temperature</dt><dd>${h.temp_c ?? '?'} °C</dd><dt>Disk free</dt><dd>${h.free_disk_gb ?? '?'} GB</dd>
-    <dt>Images saved</dt><dd>${st.state.images_paused_low_disk ? '<span style="color:var(--red)">paused (disk low)</span>' : 'yes'}</dd>`;
+    <dt>Temperature</dt><dd>${t.cpu != null ? `CPU ${tc(t.cpu)} · GPU ${tc(t.gpu)}` : tc(h.temp_c)}</dd><dt>Disk free</dt><dd>${h.free_disk_gb ?? '?'} GB</dd>
+    <dt>Disk full</dt><dd>${hl.full_text ? escapeHtml(hl.full_days == null ? (hl.full_text.startsWith('never') ? 'never at this rate' : hl.full_text) : hl.full_days < 1 ? 'now / within a day' : `in about ${hl.full_days} days`) : '…'}</dd>
+    <dt>SSD</dt><dd>${hl.ssd ? (hl.ssd.available ? `${escapeHtml({ good: 'Good', watch: 'Watch', replace: 'Replace soon' }[hl.ssd.status] || '')} · ${hl.ssd.percentage_used ?? '?'}% worn` : 'no reading yet') : '…'}</dd>
+    <dt>Images saved</dt><dd>${st.state.images_paused_low_disk ? '<span style="color:var(--red)">paused (disk low)</span>' : 'yes'}</dd>
+    <dd style="grid-column:1/-1"><a href="admin.html#health-section">More: Settings → Jetson health</a></dd>`;
+  if (!S.healthAt || Date.now() - S.healthAt > 60000) {          // the slower numbers once a minute
+    S.healthAt = Date.now();
+    apiGet('/api/admin/health').then(x => { S.health = x; }).catch(() => { });
+  }
   $('ds-updated').textContent = `updated ${new Date().toLocaleTimeString('en-GB')}`;
 }
 
@@ -254,26 +117,61 @@ async function loadLog() {
   } catch (_) { }
 }
 
+/* Advanced settings (29 Nov 2026): presets in plain words; the stored values are the same as before */
+const CLS_PRESET = { people: ['person'], bags: ['person', 'backpack', 'handbag', 'suitcase'],
+                     vehicles: ['person', 'backpack', 'handbag', 'suitcase', 'car', 'motorcycle', 'bicycle', 'truck'] };
+const RECO = { sure: '0.40', detect_every: 2, frame_skip: 2, save_every_s: 5, night_saturation_max: 12, mode_hysteresis_s: 30, nightly_restart: '00:00' };
+const sameSet = (a, b) => a.length === b.length && a.every(x => b.includes(x));
+function presetOf(m, keep) {
+  const labels = m ? m.labels : [];
+  if (!keep.length) return 'all';
+  for (const [k, v] of Object.entries(CLS_PRESET)) { const want = v.filter(x => labels.includes(x)); if (want.length && sameSet(want, keep)) return k; }
+  return 'custom';
+}
+function setPreset(p) {
+  S.clsPreset = p;
+  document.querySelectorAll('#ds-cls-preset button').forEach(b => b.classList.toggle('active', b.dataset.preset === p));
+  $('ds-classes').hidden = p !== 'custom';
+  clsHint();
+}
+function setSelect(sel, v) {                       // a stored value that is not one of the choices stays choosable
+  const val = String(v);
+  if (![...sel.options].some(o => o.value === val)) sel.add(new Option(`${val} (current)`, val));
+  sel.value = val;
+}
 function fillSettings() {
   const c = S.cfg, f = $('ds-settings').elements;
   $('ds-model').innerHTML = c.models.map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} — ${m.kind}${m.engines.length ? ` · engines for ${m.engines.join(', ')}` : ''}</option>`).join('')
     || '<option value="">no model found</option>';
   f.model.value = c.model || (c.models[0]?.name || '');
   const m = c.models.find(x => x.name === f.model.value);
-  $('ds-model-help').textContent = m ? `classes: ${m.labels.join(', ')}${m.kind === 'built-in' ? ' — stand-in until the perimeter model is ready' : ''}` : '';
-  f.threshold.value = c.threshold; f.save_every_s.value = c.save_every_s; f.frame_skip.value = c.frame_skip; f.loop_files.checked = c.loop_files;
-  f.nightly_restart.value = c.nightly_restart || '';
+  $('ds-model-help').textContent = m ? `knows ${m.labels.length} kinds of object${m.kind === 'built-in' ? ' — a stand-in until the perimeter model is ready' : ''}` : '';
+  const thr = Number(c.threshold);
+  f.sure.value = ['0.55', '0.40', '0.25'].find(x => Math.abs(Number(x) - thr) < 1e-6) || 'custom';
+  f.threshold.value = thr; $('ds-thr-wrap').hidden = f.sure.value !== 'custom';
+  setSelect(f.save_every_s, c.save_every_s); setSelect(f.frame_skip, c.frame_skip); setSelect(f.detect_every, c.detect_every ?? 1);
+  f.loop_files.checked = c.loop_files; f.nightly_restart.value = c.nightly_restart || '';
   f.night_saturation_max.value = c.night_saturation_max ?? 12; f.mode_hysteresis_s.value = c.mode_hysteresis_s ?? 30;
-  f.detect_every.value = c.detect_every ?? 1;
   renderClasses(m, c.classes || []);
+  setPreset(presetOf(m, c.classes || []));
 }
 function renderClasses(m, keep) {
   const labels = m ? m.labels : [];
   $('ds-classes').innerHTML = labels.map(l => `<label class="rec-cam"><input type="checkbox" value="${escapeHtml(l)}"${keep.includes(l) ? ' checked' : ''}>
     <span class="rec-cam-text"><span>${escapeHtml(l)}</span></span></label>`).join('') || '<span class="muted">no model</span>';
-  $('ds-classes-hint').textContent = labels.length ? (keep.length ? `${keep.length} of ${labels.length}` : `all ${labels.length}`) : '';
 }
-const keptClasses = () => [...$('ds-classes').querySelectorAll('input:checked')].map(i => i.value);
+function keptClasses() {
+  const m = S.cfg.models.find(x => x.name === $('ds-model').value), labels = m ? m.labels : [];
+  if (S.clsPreset === 'all') return [];
+  if (S.clsPreset === 'custom') return [...$('ds-classes').querySelectorAll('input:checked')].map(i => i.value);
+  return CLS_PRESET[S.clsPreset].filter(x => labels.includes(x));
+}
+function clsHint() {
+  const m = S.cfg && S.cfg.models.find(x => x.name === $('ds-model').value);
+  if (!m) { $('ds-classes-hint').textContent = ''; return; }
+  const k = keptClasses();
+  $('ds-classes-hint').textContent = k.length ? `${k.join(', ')}` : `all ${m.labels.length}`;
+}
 
 async function saveConfig(patch, msgId) {
   try {
@@ -444,7 +342,7 @@ function renderChecklist() {
     ['Add a camera', st.length > 0],
     ['Draw its zones', on.length > 0 && on.every(s => drawn.includes(s.name))],
     ['Start the pipeline', !!S.status?.running],
-    ['Landing: collect normal frames (Pipeline tab)', (S.land || []).length > 0 && (S.land || []).every(c => c.modes.day || c.modes.night || c.collecting)],
+    ['Landing: collect normal frames (Landing memory tab)', (S.land || []).length > 0 && (S.land || []).every(c => c.modes.day || c.modes.night || c.collecting)],
   ];
   const first = steps.findIndex(x => !x[1]);
   $('cam-checklist').innerHTML = `<b>Setting up a camera:</b><ol>${steps.map(([t, done], k) =>
@@ -473,7 +371,7 @@ function renderLive() {
   refreshLive();
 }
 function refreshLive() {
-  if (S.tab !== 'live') return;
+  if (S.tab !== 'live' || document.hidden) return;
   const streams = S.status?.state?.streams || [];
   document.querySelectorAll('[data-live]').forEach(img => {
     const cam = img.dataset.live, n = new Image();
@@ -493,16 +391,26 @@ onReady(async () => {
   document.querySelectorAll('#ds-tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
   $('ds-start').addEventListener('click', () => action('start'));
   $('ds-stop').addEventListener('click', () => action('stop'));
-  $('ds-build').addEventListener('click', () => action('build'));
   document.querySelectorAll('#ds-log-kind button').forEach(b => b.addEventListener('click', () => {
     S.logKind = b.dataset.kind; document.querySelectorAll('#ds-log-kind button').forEach(x => x.classList.toggle('active', x === b)); loadLog(); }));
   $('ds-model').addEventListener('change', () => { const m = S.cfg.models.find(x => x.name === $('ds-model').value);
-    $('ds-model-help').textContent = m ? `classes: ${m.labels.join(', ')}` : ''; renderClasses(m, []); });
-  $('ds-classes').addEventListener('change', () => { const m = S.cfg.models.find(x => x.name === $('ds-model').value);
-    const k = keptClasses(); $('ds-classes-hint').textContent = m ? (k.length ? `${k.length} of ${m.labels.length}` : `all ${m.labels.length}`) : ''; });
+    $('ds-model-help').textContent = m ? `knows ${m.labels.length} kinds of object` : ''; renderClasses(m, []); setPreset(S.clsPreset || 'people'); });
+  $('ds-classes').addEventListener('change', clsHint);
+  $('ds-cls-preset').addEventListener('click', (e) => { const b = e.target.closest('[data-preset]'); if (b) setPreset(b.dataset.preset); });
+  $('ds-sure').addEventListener('change', (e) => { $('ds-thr-wrap').hidden = e.target.value !== 'custom';
+    if (e.target.value !== 'custom') $('ds-settings').elements.threshold.value = e.target.value; });
+  $('ds-reco').addEventListener('click', () => {
+    const f = $('ds-settings').elements;
+    f.sure.value = RECO.sure; f.threshold.value = RECO.sure; $('ds-thr-wrap').hidden = true;
+    for (const k of ['detect_every', 'frame_skip', 'save_every_s']) setSelect(f[k], RECO[k]);
+    f.night_saturation_max.value = RECO.night_saturation_max; f.mode_hysteresis_s.value = RECO.mode_hysteresis_s;
+    f.nightly_restart.value = RECO.nightly_restart; f.loop_files.checked = false; setPreset('people');
+    msg('ds-settings-msg', 'Recommended values filled in — press Save settings', true);
+  });
   $('ds-settings').addEventListener('submit', async (e) => {
     e.preventDefault(); const f = e.target.elements;
-    try { await saveConfig({ model: f.model.value, threshold: Number(f.threshold.value), save_every_s: Number(f.save_every_s.value),
+    const thr = f.sure.value === 'custom' ? Number(f.threshold.value) : Number(f.sure.value);
+    try { await saveConfig({ model: f.model.value, threshold: thr, save_every_s: Number(f.save_every_s.value),
                              frame_skip: Number(f.frame_skip.value), loop_files: f.loop_files.checked, nightly_restart: f.nightly_restart.value,
                              classes: keptClasses(), night_saturation_max: Number(f.night_saturation_max.value),
                              mode_hysteresis_s: Number(f.mode_hysteresis_s.value), detect_every: Number(f.detect_every.value) }, 'ds-settings-msg'); fillSettings(); loadStatus(); } catch (_) { }
@@ -522,32 +430,6 @@ onReady(async () => {
   $('cam-next-draw').addEventListener('click', () => { closeCam(); fillZoneCams(); showTab('zones'); });
   $('cam-next-restart-btn').addEventListener('click', restartFromCam);
   $('cam-form').elements.throw.addEventListener('change', (e) => { $('cam-dir-row').hidden = !e.target.checked; });
-  $('land-body').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-land],[data-collect],[data-take],[data-frames],[data-stopcol]'); if (!b) return;
-    e.preventDefault();
-    if (b.dataset.land) buildLanding(b.dataset.land);
-    else if (b.dataset.collect) openCollect(b.dataset.collect);
-    else if (b.dataset.take) takeNow(b.dataset.take);
-    else if (b.dataset.frames) openFrames(b.dataset.frames);
-    else stopCollect(b.dataset.stopcol);
-  });
-  $('nf-form').addEventListener('submit', startCollect);
-  $('nf-form').addEventListener('change', nfSum);
-  $('nf-modal').querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => { $('nf-modal').hidden = true; }));
-  $('fr-modal').querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => { $('fr-modal').hidden = true; }));
-  $('fr-mode').addEventListener('click', (e) => {
-    const b = e.target.closest('button'); if (!b) return;
-    document.querySelectorAll('#fr-mode button').forEach(x => x.classList.toggle('active', x === b));
-    FR.mode = b.dataset.mode; frLoad(true);
-  });
-  $('fr-grid').addEventListener('change', (e) => {
-    const it = e.target.closest('.fr-item'); if (!it) return;
-    if (e.target.checked) FR.sel.add(it.dataset.id); else FR.sel.delete(it.dataset.id);
-    it.classList.toggle('sel', e.target.checked); frSel();
-  });
-  $('fr-more').addEventListener('click', () => frLoad(false));
-  $('fr-none').addEventListener('click', () => { FR.sel.clear(); frLoad(true); });
-  $('fr-remove').addEventListener('click', frRemove);
   $('cam-test').addEventListener('click', testCam);
   $('cam-form').addEventListener('submit', saveCam);
   $('cam-modal').querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeCam));
@@ -560,14 +442,14 @@ onReady(async () => {
   });
   fillZoneCams();
   // timers: status every 3 s, log every 5 s (Pipeline tab), live frames every 2 s (Live tab)
-  setInterval(loadStatus, 3000);
-  setInterval(() => { if (S.tab === 'pipeline') loadLog(); }, 5000);
-  loadLanding(); setInterval(() => { if (S.tab === 'pipeline') loadLanding(); }, 5000);
+  setInterval(() => { if (!document.hidden) loadStatus(); }, 3000);   // (nothing while the page is in the background)
+  setInterval(() => { if (S.tab === 'pipeline' && !document.hidden) loadLog(); }, 5000);
+  loadLanding(); setInterval(() => { if (S.tab === 'landing' && !document.hidden) loadLanding(); }, 5000);
   setInterval(refreshLive, 2000);
   const fromHash = () => {                              // #zones=<camera> (links, the Draw button) and back / forward
     const h = location.hash.slice(1).split('=');
     if (h[1]) { S.zcam = decodeURIComponent(h[1]); fillZoneCams(); }
-    showTab(['pipeline', 'cameras', 'zones', 'live'].includes(h[0]) ? h[0] : 'pipeline');
+    showTab(['pipeline', 'cameras', 'zones', 'landing', 'live'].includes(h[0]) ? h[0] : 'pipeline');
   };
   window.addEventListener('hashchange', fromHash);
   fromHash();

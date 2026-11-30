@@ -12,21 +12,22 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 function ZoneEditor(root, opts) {
   const COL = { line: '#f59e0b', alert: '#ef4444', watch: '#3b82f6', ignore: '#8a8f99', draft: '#14b8a6',
-                near: '#a855f7', band: '#facc15', landing: '#84cc16' };
-  const KIND = { alert: 'Old no-go area (no longer used)', watch: 'Watch region', ignore: 'No-detection region', near: 'Near-wall region',
+                near: '#a855f7', inside: '#06b6d4', band: '#facc15', landing: '#84cc16' };
+  const KIND = { alert: 'Old no-go area (no longer used)', watch: 'Watch region', ignore: 'No-detection region', near: 'Outside region', inside: 'Inside region',
                  band: 'Throw band', landing: 'Landing zone' };
-  const SHORT = { alert: 'old no-go area — not used, removed on save', watch: 'watch', ignore: 'no detection', near: 'near wall', band: 'throw band', landing: 'landing zone' };
-  const TEAM_KINDS = ['near', 'band', 'landing'], REGION_TOOLS = ['watch', 'ignore', ...TEAM_KINDS];   // (no-go areas: gone 29 Nov 2026)
+  const SHORT = { alert: 'old no-go area — not used, removed on save', watch: 'watch', ignore: 'no detection', near: 'outside region', inside: 'inside region', band: 'throw band', landing: 'landing zone' };
+  const TEAM_KINDS = ['near', 'inside', 'band', 'landing'], REGION_TOOLS = ['watch', 'ignore', ...TEAM_KINDS];   // (no-go areas: gone 29 Nov 2026)
   const team = !!opts.team;
-  const HELP = {    // what to click, and WHY it is drawn (which alert needs it)
-    null: 'Draw in the numbered order: 1–3 are needed for every camera, 4 for throws, 5 for objects left on the ground. Pick a tool, then click on the picture.',
-    line: '<b>1 · Perimeter line</b> — WHY: it is the wall. A person <b>on</b> this line = <b>Person climbing over the wall</b>, at once; throws over it are told “in” or “out”. Click along the wall top point by point; <b>double-click</b> or <b>Enter</b> to finish.',
-    outside: '<b>2 · Outside side</b> — WHY: tells which side of the line is outside (thrown in / thrown out, which landing zone a throw lands in). Click once anywhere outside the wall.',
-    near: '<b>3 · Near wall</b> — WHY: the area along the wall that is watched. A person here longer than the set time = <b>Person loitering near the wall</b>; an object here longer than the set time = <b>Unattended object</b>; a person here in the minute before a throw = the thrower (<b>Person throws something over the wall</b>). Draw it along the wall, on the side(s) you watch. Click its corners, close it (first point or double-click), name it.',
-    band: '<b>4 · Throw band</b> — WHY: needed for <b>Person throws something over the wall</b>. A thin strip along the wall top, a little above and below it — the perimeter line must run through it. Every frame is checked here for a small fast object crossing the line, thrown in or out. Keep it tight: trees, the road and lights must stay out.',
-    landing: '<b>5 · Landing zone</b> — WHY: the ground where something thrown or left would lie — the landing memory finds ANY new thing there (also what the detector has no name for: a packet, a bottle). A new object longer than the set time = <b>Unattended object</b>; right after a throw = where it landed. Up to 4, inside and / or outside (the side is found from the line). Then collect normal frames (Pipeline tab → Landing detection). Leave out moving things (trees, a busy path).',
-    ignore: '<b>No-detection region</b> (only if needed) — WHY: stops false alerts from a place you do not watch: a road, a neighbour\'s plot, a moving tree. Nothing there ever alerts — no person or object, no person on the line, no throw, no landing / left object. Click its corners, close it, name it.',
-    watch: '<b>Watch region</b> (rarely needed) — WHY: a special place for a custom rule (Alerts → Alert settings → Custom rules, Trinetra team), e.g. “a vehicle at the gate for 30 min”. On its own it does nothing. Click its corners, close it, name it.',
+  const HELP = {    // what to click, and WHY it is drawn (which alert needs it) — 29 Nov 2026: the user's order
+    null: 'Draw in the numbered order: 1 and 2 for every camera, 3 recommended, 4 for throws. Objects left or thrown on the ground: keep “Also watch the ground” ticked on the outside / inside region. Pick a tool, then click on the picture.',
+    line: '<b>1 · Perimeter line</b> — the top of the wall. A person <b>on</b> this line = <b>Person climbing over the wall</b>, at once; an object flying over it = a throw (in or out). Click along the wall top point by point; <b>double-click</b> or <b>Enter</b> to finish.',
+    near: '<b>2 · Outside region</b> — the strip OUTSIDE along the wall that is watched. A person here longer than the set time = <b>Person loitering near the wall</b>; an object here longer than the set time = <b>Unattended object</b>; a person here in the minute before a throw = the thrower. It also tells the line which side is outside. With <b>“Also watch the ground”</b> (ticked by default) the landing memory also finds anything new left or thrown here = <b>Unattended object</b> / where a throw landed. Click its corners, close it (first point or double-click), name it.',
+    inside: '<b>3 · Inside region</b> (recommended) — the strip INSIDE along the wall. No alert of its own: it shows the inside, and a person here in the minute before a throw <b>out</b> is that throw\'s thrower (without it a throw out is only alerted when the thrower is in the outside region). With <b>“Also watch the ground”</b> (ticked by default) anything new left or thrown in here = <b>Unattended object</b> / where a throw landed. Click its corners, close it, name it.',
+    band: '<b>4 · Throw band</b> — needed for <b>Person throws something over the wall</b>. A thin strip along the wall top, a little above and below it — the perimeter line must run through it. Every frame is checked here for a small fast object crossing the line, thrown in or out. Keep it tight: trees, the road and lights must stay out.',
+    landing: '<b>Landing zone</b> (only if needed: ground the outside / inside regions do not cover) — the ground where something thrown or left would lie (up to 4, inside and / or outside). The landing memory finds ANY new thing there — also what the detector has no name for (a packet, a bottle): right after a throw it says where the object landed; still there after the set time = <b>Unattended object</b>. Then collect its pictures on the Landing memory tab. Leave out moving things (trees, a busy path).',
+    outside: '<b>Outside side</b> (only if no outside region is drawn) — click once anywhere outside the wall.',
+    ignore: '<b>No-detection region</b> (only if needed) — stops false alerts from a place you do not watch: a road, a neighbour\'s plot, a moving tree. Nothing there ever alerts — no person or object, no person on the line, no throw, no landing / left object. Click its corners, close it, name it.',
+    watch: '<b>Watch region</b> (rarely needed) — a special place for a custom rule (Alerts → Alert settings → Custom rules, Trinetra team), e.g. “a vehicle at the gate for 30 min”. On its own it does nothing. Click its corners, close it, name it.',
   };
   const S = { cam: null, zone: null, draft: null, tool: null, hist: [], dirty: false, hover: null };
   const empty = () => ({ line: [], outside: null, regions: [] });
@@ -37,13 +38,13 @@ function ZoneEditor(root, opts) {
       <select class="ds-input" data-ze="cam" aria-label="Camera"></select>
       <button class="btn sm" data-ze="refresh" title="Take a new picture from the camera">↻ New picture</button>
       <div class="seg zone-tools" data-ze="tools">
-        <button data-tool="line" title="Needed: the wall">1 · Perimeter line</button>
-        <button data-tool="outside" title="Needed: which side is outside">2 · Outside side</button>
-        ${team ? `<button data-tool="near" title="Loitering, unattended objects, the thrower">3 · Near wall</button>
-        <button data-tool="band" title="For throw alerts">4 · Throw band</button>
-        <button data-tool="landing" title="For unattended objects and where a throw landed">5 · Landing zone</button>` : ''}
+        <button data-tool="line" title="Needed: the top of the wall">1 · Perimeter line</button>
+        ${team ? `<button data-tool="near" title="Needed: loitering, unattended objects, the thrower; tells the line which side is outside">2 · Outside region</button>
+        <button data-tool="inside" title="Recommended: the thrower of a throw out">3 · Inside region</button>
+        <button data-tool="band" title="For throw alerts">4 · Throw band</button>` : `<button data-tool="outside" title="Needed: which side is outside">2 · Outside side</button>`}
       </div>
       <div class="seg zone-tools zone-more" data-ze="tools2" title="Only if needed">
+        ${team ? '<button data-tool="landing" title="Only for ground the outside / inside regions do not cover">Landing zone</button><button data-tool="outside" title="Only if no outside region is drawn">Outside side</button>' : ''}
         <button data-tool="ignore" title="Only if needed: nothing there ever alerts">No-detection</button>
         <button data-tool="watch" title="Rarely: a place for a custom rule">Watch</button>
       </div>
@@ -65,10 +66,11 @@ function ZoneEditor(root, opts) {
         <div class="zone-list" data-ze="list"></div>
         <b>Why each one is drawn</b>
         <div class="legend">
-          <div><span class="sw" style="background:${COL.line}"></span><b>1–2 Line + outside</b> → a person on the line = Climbing over the wall; throws in / out</div>
-          <div><span class="sw" style="background:${COL.near}"></span><b>3 Near wall</b> → Loitering, Unattended object, the thrower</div>
+          <div><span class="sw" style="background:${COL.line}"></span><b>1 Perimeter line</b> → a person on it = Climbing over the wall; throws in / out</div>
+          <div><span class="sw" style="background:${COL.near}"></span><b>2 Outside region</b> → Loitering, the thrower (throws in); with “ground”: Unattended object, where a throw landed</div>
+          <div><span class="sw" style="background:${COL.inside}"></span><b>3 Inside region</b> → the thrower of a throw out; with “ground”: Unattended object, where a throw landed</div>
           <div><span class="sw" style="background:${COL.band}"></span><b>4 Throw band</b> → Person throws something over the wall</div>
-          <div><span class="sw" style="background:${COL.landing}"></span><b>5 Landing zone</b> → Unattended object; where a throw landed</div>
+          <div><span class="sw" style="background:${COL.landing}"></span><b>Landing zone</b> (if needed) → Unattended object; where a throw landed</div>
           <div><span class="sw" style="background:${COL.ignore}"></span><b>No-detection</b> (if needed) → nothing there alerts</div>
           <div><span class="sw" style="background:${COL.watch}"></span><b>Watch</b> (rarely) → only for a custom rule</div>
           <div>Inside the wall with no region: people are not reported (they belong there).</div>
@@ -80,6 +82,9 @@ function ZoneEditor(root, opts) {
         <div class="card-head"><h2 class="card-title" data-ze="name-title">Name this region</h2></div>
         <label>Name <input name="name" required maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9 ._\\-]{0,39}"
           title="1–40 letters, numbers, spaces, dots, dashes"></label>
+        <label class="check" data-ze="ground-wrap" hidden><input type="checkbox" name="ground" checked>
+          <span><b>Also watch the ground here for objects</b> (landing memory) — anything new left or thrown here, even what the
+          detector has no name for. Untick for ground that is never empty: a road, a busy path, parked vehicles, plants that move.</span></label>
         <div class="form-result bad" data-ze="name-msg"></div>
         <div class="pop-actions"><button type="button" class="btn ghost" data-ze="name-cancel">Cancel</button>
           <button type="submit" class="btn primary">Save name</button></div>
@@ -120,12 +125,13 @@ function ZoneEditor(root, opts) {
     const names = regions().filter(r => !['ignore', 'band', 'landing'].includes(r.kind) && inPoly(p, r.points));
     const o = isOutside(p, z);
     const parts = [];
-    names.filter(r => r.kind === 'near').forEach(r => parts.push(`NEAR WALL “${r.name}” → loitering / unattended object after the time set`));
+    names.filter(r => r.kind === 'near').forEach(r => parts.push(`OUTSIDE REGION “${r.name}” → loitering / unattended object after the time set`));
+    regions().filter(r => r.kind === 'inside' && inPoly(p, r.points)).forEach(r => parts.push(`inside region “${r.name}” (a thrower of a throw out)`));
     names.filter(r => r.kind === 'watch').forEach(r => parts.push(`in watch region “${r.name}” (custom rules only)`));
     if (o === true) parts.push('outside the wall');
     regions().filter(r => (r.kind === 'band' || r.kind === 'landing') && inPoly(p, r.points))
       .forEach(r => parts.push(r.kind === 'band' ? `throw band “${r.name}” (thrown objects)` : `landing zone “${r.name}” (new objects)`));
-    if (!parts.length) return o === null && !regions().length ? 'draw the perimeter line, its outside side and the regions' : 'inside → not reported';
+    if (!parts.length) return o === null && !regions().length ? 'draw the perimeter line and the outside region' : 'inside → not reported';
     return parts.join(' · ');
   }
 
@@ -188,25 +194,54 @@ function ZoneEditor(root, opts) {
     const z = S.zone || empty(), rows = [];
     rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.line}"></span>Perimeter line · ${z.line.length >= 2 ? `${z.line.length} points` : '<i>not drawn</i>'}</span>
       ${z.line.length ? '<button class="btn sm danger-ghost" data-zdel="line" title="Delete">✕</button>' : ''}</div>`);
-    rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.line}"></span>Outside side · ${z.outside ? 'marked' : '<i>not marked</i>'}</span>
+    rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.line}"></span>Outside side · ${z.outside ? 'set' : '<i>not set — draw the outside region</i>'}</span>
       ${z.outside ? '<button class="btn sm danger-ghost" data-zdel="outside" title="Delete">✕</button>' : ''}</div>`);
     z.regions.forEach((rg, i) => {
       const locked = !team && TEAM_KINDS.includes(rg.kind);           // the team's: shown, not changed here
       rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL[rg.kind] || '#999'}"></span>
       ${locked ? `<b>${escapeHtml(rg.name)}</b>` : `<button class="link-btn" data-zren="${i}" title="Rename">${escapeHtml(rg.name)}</button>`}
-      · ${SHORT[rg.kind] || rg.kind} · ${rg.points.length} corners${locked ? ' · <span class="muted">set by Trinetra</span>' : ''}</span>
+      · ${SHORT[rg.kind] || rg.kind} · ${rg.points.length} corners${locked ? ' · <span class="muted">set by Trinetra</span>' : ''}
+      ${['near', 'inside'].includes(rg.kind) ? `<label class="zone-ground" title="Also watch the ground here for objects (landing memory)"><input type="checkbox" data-zground="${i}"${rg.ground ? ' checked' : ''}${locked ? ' disabled' : ''}> ground</label>` : ''}</span>
       ${locked ? '' : `<button class="btn sm danger-ghost" data-zdel="r:${i}" title="Delete">✕</button>`}</div>`);
     });
+    const tl = groundTiles(z);
+    if (tl.areas) {
+      const ms = 70 + 21 * tl.tiles, big = tl.tiles > 16;
+      rows.push(`<div class="zone-item zone-cost${big ? ' warn' : ''}" data-ze="cost"><span>Landing memory: <b>${tl.areas}</b> area${tl.areas > 1 ? 's' : ''},
+        <b>${tl.tiles}</b> tile${tl.tiles > 1 ? 's' : ''} · about ${ms} ms a check${big ? ' — <b>too big</b> for 25 fps next to a throw camera: make the areas smaller, or untick “ground” where it is not needed' : ''}</span></div>`);
+    }
     id('list').innerHTML = rows.join('');
+  }
+  /* the landing memory's tiles — the same grid as backend/pipeline/patchcore.py tile_grid + bank.py _touches: 288 px
+     tiles, 32 px overlap, over 1920x1080, only those an area reaches into (a size guard for the Jetson) */
+  function groundTiles(z) {
+    const FW = 1920, FH = 1080, T = 288, STEP = 256;
+    const starts = (lo, hi) => { if (hi - lo <= T) return [lo]; const o = []; let x = lo; while (x + T < hi) { o.push(x); x += STEP; } o.push(hi - T); return o; };
+    const areas = (z.regions || []).filter(r => r.kind === 'landing' || (['near', 'inside'].includes(r.kind) && r.ground));
+    const set = new Set();
+    for (const r of areas) {
+      const xs = r.points.map(p => p[0] * FW), ys = r.points.map(p => p[1] * FH);
+      let l = Math.max(0, Math.round(Math.min(...xs))), t = Math.max(0, Math.round(Math.min(...ys)));
+      let rr = Math.min(FW, Math.round(Math.max(...xs))), b = Math.min(FH, Math.round(Math.max(...ys)));
+      if (rr - l < T) { l = Math.max(0, Math.min(l - Math.floor((T - (rr - l)) / 2), FW - T)); rr = l + T; }
+      if (b - t < T) { t = Math.max(0, Math.min(t - Math.floor((T - (b - t)) / 2), FH - T)); b = t + T; }
+      for (const y of starts(t, b)) for (const x of starts(l, rr)) {
+        const touch = r.points.some(p => p[0] * FW >= x && p[0] * FW <= x + T && p[1] * FH >= y && p[1] * FH <= y + T)
+          || [...Array(9).keys()].some(i => [...Array(9).keys()].some(j => inPoly([(x + T * i / 8) / FW, (y + T * j / 8) / FH], r.points)));
+        if (touch) set.add(`${x},${y}`);
+      }
+    }
+    return { areas: areas.length, tiles: set.size };
   }
   function remember() { S.hist.push(JSON.stringify(S.zone)); if (S.hist.length > 60) S.hist.shift(); S.dirty = true; msg('not saved', false); }
   const changed = () => { renderList(); draw(); };
 
   /* ─── naming ─── */
-  function askName(title, value) {
+  function askName(title, value, ground) {          // ground: undefined = no tick box, else its starting state
     return new Promise(res => {
       const m = id('name-modal'), f = id('name-form');
       id('name-title').textContent = title; f.elements.name.value = value; id('name-msg').textContent = '';
+      id('ground-wrap').hidden = ground === undefined; f.elements.ground.checked = ground !== false;
       m.hidden = false; f.elements.name.focus(); f.elements.name.select();
       const done = (v) => { m.hidden = true; f.onsubmit = null; id('name-cancel').onclick = null; res(v); };
       id('name-cancel').onclick = () => done(null);
@@ -219,7 +254,7 @@ function ZoneEditor(root, opts) {
     });
   }
   function nextName(kind) {
-    const base = { alert: 'Alert', watch: 'Gate', ignore: 'No detection', near: 'Near wall', band: 'Band', landing: 'Landing' }[kind];
+    const base = { alert: 'Alert', watch: 'Gate', ignore: 'No detection', near: 'Outside', inside: 'Inside', band: 'Band', landing: 'Landing' }[kind];
     for (let i = 1; ; i++) if (!S.zone.regions.some(r => r.name.toLowerCase() === `${base} ${i}`.toLowerCase())) return `${base} ${i}`;
   }
 
@@ -229,8 +264,14 @@ function ZoneEditor(root, opts) {
     if (d.tool === 'line' && d.pts.length >= 2) { remember(); S.zone.line = d.pts; }
     if (REGION_TOOLS.includes(d.tool) && d.pts.length >= 3) {
       changed();
-      const name = await askName(`Name this ${KIND[d.tool].toLowerCase()}`, nextName(d.tool));
-      if (name) { remember(); S.zone.regions.push({ name, kind: d.tool, points: d.pts }); }
+      const gk = ['near', 'inside'].includes(d.tool);
+      const name = await askName(`Name this ${KIND[d.tool].toLowerCase()}`, nextName(d.tool), gk ? true : undefined);
+      if (name) {
+        remember();
+        S.zone.regions.push({ name, kind: d.tool, points: d.pts, ...(gk && id('name-form').elements.ground.checked ? { ground: true } : {}) });
+        if (d.tool === 'near' && !S.zone.outside)        // the first outside region tells the line which side is outside
+          S.zone.outside = [d.pts.reduce((a, p) => a + p[0], 0) / d.pts.length, d.pts.reduce((a, p) => a + p[1], 0) / d.pts.length];
+      }
     }
     changed();
   }
@@ -266,7 +307,7 @@ function ZoneEditor(root, opts) {
   }
   async function save() {
     await finishDraft();
-    if (S.zone.line.length >= 2 && !S.zone.outside) { msg('Mark the outside side first (tool “Outside side”).', false); return; }
+    if (S.zone.line.length >= 2 && !S.zone.outside) { msg(team ? 'Draw the outside region (2) — it tells the line which side is outside.' : 'Mark the outside side first (tool “Outside side”).', false); return; }
     if (S.zone.regions.some(r => r.kind === 'band') && S.zone.line.length < 2) { msg('A throw band needs the perimeter line (the wall top) through it.', false); return; }
     try {
       const out = await apiPut(opts.zoneUrl(S.cam), S.zone);
@@ -316,6 +357,12 @@ function ZoneEditor(root, opts) {
                       : 'Clear the perimeter line and your regions of this camera? (Trinetra\'s regions stay. Save to keep it that way.)')) return;
     remember(); S.zone = { ...empty(), regions: team ? [] : S.zone.regions.filter(r => TEAM_KINDS.includes(r.kind)) }; S.draft = null; changed(); });
   id('save').addEventListener('click', save);
+  id('list').addEventListener('change', (e) => {
+    const g = e.target.closest('[data-zground]'); if (!g) return;
+    remember(); const rg = S.zone.regions[Number(g.dataset.zground)];
+    if (g.checked) rg.ground = true; else delete rg.ground;
+    changed();
+  });
   id('list').addEventListener('click', async (e) => {
     const ren = e.target.closest('[data-zren]');
     if (ren) {

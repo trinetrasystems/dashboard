@@ -92,7 +92,7 @@ function setKind(k) {
   $('rec-start').textContent = k === 'normal' ? '● Start normal frames' : '● Start recording';
   $('rec-kind-note').innerHTML = k === 'normal'
     ? 'Pictures of the <b>normal scene</b> for the landing-zone model: one clean whole frame (1920×1080) per camera every few minutes, for 2–3 days, so day, night, dusk and the weather are all in it. The <b>pipeline must be running</b> (it takes them); a frame with anything detected in the landing zone is not taken (tried again 5 s later). Nothing to record by hand. The same is on DeepStream → Pipeline → <b>Landing detection</b> (Collect normal frames, Take one now, See frames).'
-    : 'The cameras\' own video (nothing re-encoded): frames for labelling, or a <b>staged test</b> — throws and placed objects, logged with the buttons that appear below while it runs.';
+    : 'The cameras\' own video (nothing re-encoded): frames for labelling, or a <b>staged test</b> — throws and placed objects, logged with the buttons that appear below while it runs. Then, in the list below: <b>2 Make frames → 3 Zip → 4 Send to laptop</b>.';
   estimate();
 }
 
@@ -201,7 +201,8 @@ function sendCell(c) {
 }
 
 function renderList() {
-  const list = S.data.captures;
+  // video recordings only: Normal-frames collections are the landing memory's (DeepStream → Landing memory, 29 Nov 2026)
+  const list = S.data.captures.filter(c => c.kind !== 'normal');
   $('rec-count').textContent = list.length ? `${list.length} on this Jetson · ${fmtBytes(list.reduce((a, c) => a + c.video_bytes + (c.frames?.bytes || 0) + (c.pack?.bytes || 0), 0))}` : '';
   $('rec-body').innerHTML = list.length ? list.map(c => `<tr class="${S.open === c.id ? 'rec-open' : ''}">
       <td><div class="who-name">${escapeHtml(c.name || c.id)}${c.kind === 'normal' ? ' <span class="tag dept">normal frames</span>' : ''}${c.marks_total ? ` <span class="tag warn">${c.marks_total} logged</span>` : ''}</div>
@@ -211,7 +212,7 @@ function renderList() {
           ${c.state === 'recording' ? '' : btn('delete', c.id, '<span data-icon="trash"></span>Delete', 'ghost danger-ghost')}</div></td>
       <td class="rec-cell">${videoCell(c)}</td><td class="rec-cell">${framesCell(c)}</td>
       <td class="rec-cell">${packCell(c)}</td><td class="rec-cell">${sendCell(c)}</td></tr>`).join('')
-    : '<tr><td colspan="5" class="empty">No recordings yet: choose cameras above and press Start recording.</td></tr>';
+    : '<tr><td colspan="5" class="empty">No video recordings yet: choose cameras above and press Start recording.</td></tr>';
   hydrateIcons($('rec-body'));
 }
 

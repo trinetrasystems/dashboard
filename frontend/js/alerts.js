@@ -29,7 +29,7 @@ function showTab(t) {
   history.replaceState(null, '', `${location.search}#${t}`);
   if (t === 'rules') loadRules();
   clearInterval(SPK.timer);
-  if (t === 'speaker') { loadSpeaker(); SPK.timer = setInterval(loadSpeaker, 3000); }
+  if (t === 'speaker') { loadSpeaker(); SPK.timer = setInterval(() => { if (!document.hidden) loadSpeaker(); }, 3000); }
 }
 
 /* ════════ the alerts ════════ */
@@ -149,11 +149,11 @@ function activeText(r) {
    both, people around it or not; loitering = a person near the wall; climbing = a person on the perimeter line. */
 const MAIN = [
   { key: 'throw', also: ['landed'], title: 'Person throws something over the wall',
-    help: 'An object thrown over the wall (in or out) while a person was in the near-wall region in the minute before. If it lands in a landing zone, the same alert says where.' },
+    help: 'An object thrown over the wall (in or out) while a person was in the outside or inside region along the wall in the minute before. If it lands in a landing zone, the same alert says where.' },
   { key: 'unattended', also: ['unattended_near'], time: 'unattended_near', title: 'Unattended object',
-    help: 'An object stays in the near-wall region or a landing zone for longer than the time you set — whether people are around it or not.' },
+    help: 'An object stays in the outside region along the wall or in a landing zone for longer than the time you set — whether people are around it or not.' },
   { key: 'loiter', time: 'loiter', title: 'Person loitering near the wall',
-    help: 'A person stays in the near-wall region for longer than the time you set.' },
+    help: 'A person stays in the outside region along the wall for longer than the time you set.' },
   { key: 'climb', title: 'Person climbing over the wall',
     help: 'A person is seen on the perimeter line (the wall top), or crosses it — at once.' },
 ];

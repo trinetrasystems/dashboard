@@ -57,7 +57,10 @@ PATCHES = (P.TILE_PX // 8) ** 2     # 36 x 36 per tile
 DEFAULTS = {"coreset_ratio": 0.02, "proj_dim": 64, "max_images": 300, "min_images": 20, "holdout_frac": 0.15,
             "holdout_min": 5, "holdout_max": 60, "margin": 1.10, "margins": (1.1, 1.2, 1.3, 1.5, 1.75, 2.0),
             "min_recall_pct": 95.0, "min_hot_cells": 3, "blur_sigma_px": 4.0,
-            "group_budget_mb": 256, "images_per_batch": 4, "synthetic_per_image": 3, "seed": 7}
+            "group_budget_mb": 256, "images_per_batch": 4, "synthetic_per_image": 3, "seed": 7,
+            # the build shares the GPU with the running pipeline (throw detection needs every frame): after each
+            # piece of GPU work it rests rest_frac of the time that piece took (29 Nov 2026: fps 24.4 → ≥ 25 at +25 %)
+            "rest_frac": 0.25}
 FRAME_RE = re.compile(r"^(?P<cam>[A-Za-z0-9-]+)_(?P<ts>\d{8}-\d{6})_(?P<mode>day|night)\.jpg$")
 VERSION = 1
 
@@ -67,17 +70,31 @@ def _log(*a):
 
 
 # ── layout ──────────────────────────────────────────────────────────────────────────────────────────────────────
+def _touches(points, tile, frame=FRAME) -> bool:
+    """the area (fractions) reaches into the tile (x, y, s): a corner of the area in it, or a point of a 9 x 9 grid
+    over the tile in the area — a long diagonal strip keeps only the tiles along it (29 Nov 2026)"""
+    x, y, s = tile
+    pts = [(p[0] * frame[0], p[1] * frame[1]) for p in points]
+    if any(x <= px <= x + s and y <= py <= y + s for px, py in pts):
+        return True
+    poly = [(px / frame[0], py / frame[1]) for px, py in pts]
+    return any(Z.in_polygon(((x + s * i / 8) / frame[0], (y + s * j / 8) / frame[1]), poly) for i in range(9) for j in range(9))
+
+
 def landing_layout(zone, frame=FRAME, tile_px=P.TILE_PX, overlap_px=P.OVERLAP_PX) -> dict:
-    """the camera's landing zones → {"tiles": [(x, y, s)], "zones": [{"name", "side", "points", "tiles": [i]}],
-    "crop": (x0, y0, x1, y1) the part of the frame the tiles cover (x0, y0 multiples of MAP_SCALE), "sig"}"""
+    """the camera's landing-memory areas (landing zones + outside / inside regions with "watch the ground") →
+    {"tiles": [(x, y, s)], "zones": [{"name", "side", "points", "tiles": [i]}], "crop": (x0, y0, x1, y1) the part of the
+    frame the tiles cover (x0, y0 multiples of MAP_SCALE), "sig"}"""
     tiles, zs = [], []
-    for r in Z.regions(zone or {}, "landing"):
+    for r in Z.ground_regions(zone or {}):
         ids = []
         for t in P.tile_grid(P.zone_box(r["points"], frame), frame, tile_px, overlap_px):
+            if not _touches(r["points"], t, frame):
+                continue
             if t not in tiles:
                 tiles.append(t)
             ids.append(tiles.index(t))
-        zs.append({"name": r["name"], "side": Z.region_side(r, zone), "points": r["points"], "tiles": ids})
+        zs.append({"name": r["name"], "side": Z.ground_side(r, zone), "points": r["points"], "tiles": ids})
     ignore = [r["points"] for r in Z.regions(zone or {}, "ignore")]
     if not tiles:
         return {"tiles": [], "zones": zs, "crop": None, "sig": None, "ignore": ignore}
@@ -173,8 +190,29 @@ def split_frames(frames, c) -> tuple:
 
 
 # ── coreset ─────────────────────────────────────────────────────────────────────────────────────────────────────
-def coreset_idx(z, k: int):
-    """greedy k-centre on z [M, d] (any device; FP16 fine) → LongTensor [k] of the chosen rows. No host sync per step."""
+class Rest:
+    """GPU courtesy for the build: each call waits for the GPU work queued so far, then sleeps frac of the time since
+    the last call — the camera pipeline gets regular gaps on the GPU (frac 0 = off; the CPU: no GPU to share)"""
+
+    def __init__(self, frac=0.0, device="cpu"):
+        self.frac, self.cuda = float(frac or 0), str(device).startswith("cuda")
+        self.t = time.perf_counter()
+        self.slept = 0.0
+
+    def __call__(self):
+        if self.frac <= 0 or not self.cuda:
+            return
+        sys.modules["torch"].cuda.synchronize()
+        now = time.perf_counter()
+        d = (now - self.t) * self.frac
+        time.sleep(d)
+        self.slept += d
+        self.t = time.perf_counter()
+
+
+def coreset_idx(z, k: int, rest=None):
+    """greedy k-centre on z [M, d] (any device; FP16 fine) → LongTensor [k] of the chosen rows. No host sync per step
+    (rest: a Rest, called every 64 steps — it syncs then)."""
     torch = sys.modules["torch"]
     m = z.shape[0]
     k = max(1, min(k, m))
@@ -187,6 +225,8 @@ def coreset_idx(z, k: int):
         d = zz - 2 * (z @ z[last]).float() + zz[last]
         mind = torch.minimum(mind, d)
         last = torch.argmax(mind)
+        if rest is not None and i % 64 == 63:
+            rest()
     return chosen
 
 
@@ -275,6 +315,7 @@ def build_mode(sc, frames, c, log=_log):
     Pm = (torch.randn(1536, proj, generator=gen) / math.sqrt(proj)).to(sc.device).to(dt)
     out = torch.empty((T, K, 1536), dtype=torch.float16)
     B = c["images_per_batch"]
+    rest = Rest(c.get("rest_frac", 0), sc.device)
     t0 = time.time()
     for g0 in range(0, T, G):
         ids = list(range(g0, min(T, g0 + G)))
@@ -292,9 +333,10 @@ def build_mode(sc, frames, c, log=_log):
             f = f.reshape(len(imgs), len(ids), PATCHES, 1536)
             for j in range(len(imgs)):
                 z[:, (b0 + j) * PATCHES:(b0 + j + 1) * PATCHES] = f[j] @ Pm
+            rest()
         if bad:
             log(f"   {bad} picture(s) not readable (counted as black)")
-        chosen = [coreset_idx(z[g], K) for g in range(len(ids))]
+        chosen = [coreset_idx(z[g], K, rest) for g in range(len(ids))]
         del z
         idx = [torch.sort(ch).values.cpu() for ch in chosen]
         for b0 in range(0, n, B):                                   # pass 2: the chosen patches' full features
@@ -310,7 +352,9 @@ def build_mode(sc, frames, c, log=_log):
                     pos = torch.searchsorted(idx[gi], sel)
                     rows = f[:, gi].reshape(-1, 1536)[(sel - lo).to(sc.device)]
                     out[t, pos] = rows.half().cpu()
-        log(f"   tiles {ids[0] + 1}–{ids[-1] + 1} of {T} done ({time.time() - t0:.0f} s)")
+            rest()
+        log(f"   tiles {ids[0] + 1}–{ids[-1] + 1} of {T} done ({time.time() - t0:.0f} s"
+            + (f", {rest.slept:.0f} s of it resting for the pipeline" if rest.slept >= 1 else "") + ")")
     return out
 
 
@@ -360,7 +404,9 @@ def calibrate(sc, bank, hold, c, log=_log):
                    interpolation=cv2.INTER_NEAREST)[:FRAME[1] - y0, :FRAME[0] - x0]
     full_mask = cv2.erode(full_mask, np.ones((25, 25), np.uint8))           # objects wholly inside a zone
     normal, objs = [], []
+    rest = Rest(c.get("rest_frac", 0), sc.device)
     for f in hold:
+        rest()
         img = _read(f["path"])
         if img is None:
             continue
@@ -454,6 +500,7 @@ def build(cam, zone, frames, out_root, cfg=None, log=_log) -> dict:
                 "zones": [{k: z[k] for k in ("name", "side", "tiles")} for z in layout["zones"]],
                 "built": datetime.now().isoformat(timespec="seconds"), "images": len(train), "holdout": len(hold),
                 "first": train[0]["ts"], "last": train[-1]["ts"], "patches_per_tile": int(bank.shape[1]),
+                "frames": [frame_id(f["path"]) for f in train], "check_frames": [frame_id(f["path"]) for f in hold],
                 "coreset_ratio": c["coreset_ratio"], "build_s": round(time.time() - t0), **cal}
         if not meta.get("map_threshold"):
             log(f"{mode}: too few frames to set the threshold — not saved")
@@ -537,6 +584,12 @@ def remove_feedback(out_root, cam, alert_id) -> bool:
     return gone
 
 
+def frame_id(path) -> str:
+    """a Normal frame's id on the dashboard: <recording id>/<file name> (…/captures/<id>/frames/<camera>/<file>)"""
+    p = os.path.normpath(path)
+    return f"{os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(p))))}/{os.path.basename(p)}"
+
+
 def _since(frames, mode, built) -> int:
     """Normal frames of this mode taken after the memory was built (not in it yet)"""
     try:
@@ -567,6 +620,12 @@ def status(cam, zone, captures_root, out_root, extra_dirs=()) -> dict:
                                   "false_alarms_learnt": len(os.listdir(ex)) if os.path.isdir(ex) else 0,
                                   "first": m.get("first"), "last": m.get("last"),
                                   "new": _since(frames, mode, m.get("built"))}
+            if "frames" in m:                         # (memories built since 29 Nov 2026 list their pictures)
+                have = {frame_id(f["path"]) for f in frames if f["mode"] == mode}
+                used = set(m["frames"]) | set(m.get("check_frames") or [])
+                out["modes"][mode].update(listed=True, removed=len(used - have))   # new: taken after the build
+            else:
+                out["modes"][mode]["listed"] = False
     return out
 
 
@@ -593,6 +652,15 @@ def _selftest():
     sl = sub_layout(lay, [1])
     assert [z["name"] for z in sl["zones"]] == ["Outside"] and len(sl["tiles"]) == len(lay["zones"][1]["tiles"]), sl
     assert all(t in lay["tiles"] for t in sl["tiles"]) and sl["crop"][3] <= 1080
+    # 29 Nov 2026: an outside / inside region with "watch the ground" is a landing-memory area, its side by its kind;
+    # a long diagonal strip keeps only the tiles along it
+    gz = {"line": [[0, 0.45], [1, 0.45]], "outside": [0.5, 0.1],
+          "regions": [{"name": "Out", "kind": "near", "ground": True, "points": [[0.0, 0.05], [0.1, 0.05], [1.0, 0.9], [0.9, 0.9]]},
+                      {"name": "In", "kind": "inside", "points": [[0, 0.5], [1, 0.5], [1, 0.9], [0, 0.9]]}]}
+    gl = landing_layout(gz)
+    assert [(z["name"], z["side"]) for z in gl["zones"]] == [("Out", "outside")], gl["zones"]      # In: no ground → not watched
+    full = P.tile_grid(P.zone_box(gz["regions"][0]["points"]), FRAME)
+    assert 0 < len(gl["tiles"]) < len(full), (len(gl["tiles"]), len(full))                          # the strip: fewer tiles
     fr = [{"path": f"/x/c_{i:04d}", "mode": "day", "ts": f"{i:04d}"} for i in range(100)]
     tr, ho = split_frames(fr, {**DEFAULTS, "max_images": 50})
     assert len(ho) == 15 and len(tr) == 50 and not set(f["ts"] for f in tr) & set(f["ts"] for f in ho)

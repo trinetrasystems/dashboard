@@ -71,7 +71,7 @@ LANDING_EVERY_S = 1.0                                 # spec anomaly.check_inter
 LANDING_SHM = f"{SHM}/perimeter_landing"
 LANDING_STATE = f"{SHM}/perimeter_landing_state.json"
 SUPPRESS_LABELS = {"car", "motorcycle", "bicycle", "truck", "bus", "train"}   # moving vehicles: never a landed object
-ZONE_COL = {"alert": (40, 40, 220), "watch": (220, 140, 40), "near": (247, 85, 168), "ignore": (90, 90, 90),
+ZONE_COL = {"alert": (40, 40, 220), "watch": (220, 140, 40), "near": (247, 85, 168), "inside": (212, 182, 6), "ignore": (90, 90, 90),
             "band": (21, 204, 250), "landing": (22, 204, 132)}                  # BGR, as the zone editor
 COLORS = {Z.BREACH: (64, 64, 255), Z.OUTSIDE_PERSON: (0, 170, 255), Z.OUTSIDE_OBJECT: (0, 200, 255),
           Z.ZONE_PERSON: (230, 150, 40), Z.ZONE_OBJECT: (230, 170, 80)}   # BGR
