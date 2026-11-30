@@ -36,11 +36,11 @@
   <!-- ═══ Landing memory (PatchCore) — 29 Nov 2026 ═══ -->
   <section class="ds-panel" id="tab-landing" hidden>
     <div class="card lm-intro">
-      <div class="card-head"><div class="card-title">Landing memory <span class="card-hint">finds anything new lying in a landing zone — a thrown packet, a left bag</span></div>
+      <div class="card-head"><div class="card-title">Landing memory <span class="card-hint">finds anything new lying on the watched ground — a thrown packet, a left bag</span></div>
         <select class="ds-input" id="lm-cam" aria-label="Camera"></select></div>
       <div class="ds-body lm-how">
         <div class="lm-step"><span class="lm-num">1</span><div><b>Pictures of the normal scene</b><br>
-          The memory learns what the landing zones look like when nothing is there — sun, shade, rain, IR at night.
+          The memory learns what the watched ground looks like when nothing is there — sun, shade, rain, IR at night.
           Collect them for a few days by themselves, or take one now.</div></div>
         <div class="lm-step"><span class="lm-num">2</span><div><b>Check them</b><br>
           Every picture must be normal: remove any with a person, a bag or anything that does not belong there.</div></div>
@@ -58,7 +58,7 @@
           <div id="lm-take-state"></div>
           <div class="ds-actions">
             <button class="btn" id="lm-collect-btn" title="The running pipeline takes one picture every few minutes, for days, by itself">● Collect automatically…</button>
-            <button class="btn" id="lm-take" title="One picture now (when nobody is in a landing zone)">📷 Take a picture now</button>
+            <button class="btn" id="lm-take" title="One picture now (when nobody is on the watched ground)">📷 Take a picture now</button>
           </div>
         </div>
       </div>
@@ -116,7 +116,7 @@
   <form class="modal form wide" id="nf-form" autocomplete="off">
     <div class="card-head"><h2 class="card-title">Collect normal frames</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
     <div class="ds-note">The running pipeline takes one whole picture (1920×1080) of each camera every few minutes, by itself — day and night,
-      sun and shade. A picture with a person or a new object in a landing zone is skipped and taken again a little later.
+      sun and shade. A picture with a person or a new object on the watched ground is skipped and taken again a little later.
       When it ends, the landing memory is built from them by itself (a few minutes; the pipeline keeps running).</div>
     <fieldset class="nf-cams"><legend>Cameras</legend><div id="nf-cams"></div></fieldset>
     <div class="row2">

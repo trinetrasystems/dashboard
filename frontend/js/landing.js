@@ -21,7 +21,7 @@ async function loadLanding(full) {
   if (!names.length) {
     $('lm-main').hidden = $('lm-gallery-card').hidden = true; sel.hidden = true;
     $('lm-empty').hidden = false;
-    $('lm-empty').innerHTML = '<div class="ds-note warn">No camera has an area for the landing memory yet. On the <a href="#zones">Perimeter zones</a> tab, draw the outside / inside region with <b>“Also watch the ground for objects”</b> ticked (or a Landing zone under More): the ground where something thrown or left would lie.</div>';
+    $('lm-empty').innerHTML = '<div class="ds-note warn">No camera has an area for the landing memory yet. On the <a href="#zones">Perimeter zones</a> tab, draw the outside / inside region with <b>“Also watch the ground for objects”</b> ticked: the ground where something thrown or left would lie.</div>';
     return;
   }
   $('lm-empty').hidden = true; $('lm-main').hidden = $('lm-gallery-card').hidden = false; sel.hidden = names.length < 2;
@@ -51,16 +51,16 @@ function collectCell(col) {
   return `<div class="ds-note"><div class="nf-line"><span class="tag on_desk" data-collecting><span class="rec-live"></span>Collecting</span>
       <span class="muted">until ${escapeHtml(fmtBuilt(col.end))} · one every ${col.every_s / 60} min</span></div>
     <div class="bar" style="margin:6px 0"><span class="good" style="width:${p}%"></span></div>
-    ${col.kept} taken${col.skipped ? ` · ${col.skipped} turn(s) skipped (something in a landing zone)` : ''}${S.status && !S.status.running ? ' · <span style="color:var(--red)">the pipeline is not running: nothing is taken</span>' : ''}
+    ${col.kept} taken${col.skipped ? ` · ${col.skipped} turn(s) skipped (something on the watched ground)` : ''}${S.status && !S.status.running ? ' · <span style="color:var(--red)">the pipeline is not running: nothing is taken</span>' : ''}
     · <a href="#" data-stopcol="${escapeHtml(col.id)}">Stop collecting</a><br><span class="muted">When it ends, the memory is updated by itself.</span></div>`;
 }
 function takeCell(t) {
   if (!t) return '';
   const age = (Date.now() - new Date(t.asked)) / 1000;
-  if (t.state === 'waiting') return '<div class="ds-note" data-take-state="waiting">Taking a picture… (when nobody is in a landing zone)</div>';
+  if (t.state === 'waiting') return '<div class="ds-note" data-take-state="waiting">Taking a picture… (when nobody is on the watched ground)</div>';
   if (age > 600) return '';
   if (t.state === 'taken') return `<div class="ds-note" data-take-state="taken" style="color:var(--green)">✓ Picture taken (${escapeHtml(t.mode || '')}) — it joins the memory when you press Update memory now</div>`;
-  return '<div class="ds-note" data-take-state="not" style="color:var(--red)">✗ No picture: a person or object stayed in a landing zone for 90 s, or the camera is offline — try again in a few minutes</div>';
+  return '<div class="ds-note" data-take-state="not" style="color:var(--red)">✗ No picture: a person or object stayed on the watched ground for 90 s, or the camera is offline — try again in a few minutes</div>';
 }
 function modeCard(c, mode) {
   const m = c.modes[mode], name = mode === 'day' ? 'Day memory' : 'Night memory';
@@ -199,7 +199,7 @@ async function takeNow() {
     let t; try { t = await apiGet(`/api/ds/landing/take?camera=${encodeURIComponent(cam)}`); } catch (_) { return; }
     if (t.state !== 'waiting' || Date.now() - t0 > 120000) {
       clearInterval(poll); loadLanding(); lmLoad(true);
-      toast(t.state === 'taken' ? `Picture of ${cam} taken (${t.mode}) — press Update memory now to use it` : `No picture of ${cam}: a person or object stayed in a landing zone, or the camera is offline`);
+      toast(t.state === 'taken' ? `Picture of ${cam} taken (${t.mode}) — press Update memory now to use it` : `No picture of ${cam}: a person or object stayed on the watched ground, or the camera is offline`);
     }
   }, 2000);
 }

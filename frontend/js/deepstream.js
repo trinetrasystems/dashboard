@@ -297,7 +297,7 @@ async function testCam() {
     }
     const notes = [];
     if (r.fps && r.fps < 25 && f.throw.checked) notes.push(`Only ${r.fps} fps: throw detection needs 25 or more — raise the frame rate on the camera's web page (Video settings).`);
-    if (r.width && r.width < 1920) notes.push(`${r.width}×${r.height}: use the Main stream (1920×1080 or more) for the landing zones and small thrown objects.`);
+    if (r.width && r.width < 1920) notes.push(`${r.width}×${r.height}: use the Main stream (1920×1080 or more) for the watched ground and small thrown objects.`);
     if (r.codec && !/H\.26[45]/.test(r.codec)) notes.push(`${r.codec}: set the camera to H.264 or H.265.`);
     camResult(notes.length ? '' : 'good', `<div class="cam-r-title">✓ Connected — ${r.width}×${r.height} · ${escapeHtml(r.codec || '')}${r.fps ? ` · ${r.fps} fps` : ''}</div>
       ${notes.length ? `<ul>${notes.map(n => `<li>${escapeHtml(n)}</li>`).join('')}</ul>` : '<div>All good. Check below that the picture is the right camera.</div>'}

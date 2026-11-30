@@ -91,7 +91,7 @@ function setKind(k) {
   $('rec-every-wrap').hidden = k !== 'normal';
   $('rec-start').textContent = k === 'normal' ? '● Start normal frames' : '● Start recording';
   $('rec-kind-note').innerHTML = k === 'normal'
-    ? 'Pictures of the <b>normal scene</b> for the landing-zone model: one clean whole frame (1920×1080) per camera every few minutes, for 2–3 days, so day, night, dusk and the weather are all in it. The <b>pipeline must be running</b> (it takes them); a frame with anything detected in the landing zone is not taken (tried again 5 s later). Nothing to record by hand. The same is on DeepStream → Pipeline → <b>Landing detection</b> (Collect normal frames, Take one now, See frames).'
+    ? 'Pictures of the <b>normal scene</b> for the landing memory: one clean whole frame (1920×1080) per camera every few minutes, for 2–3 days, so day, night, dusk and the weather are all in it. The <b>pipeline must be running</b> (it takes them); a frame with anything detected on the watched ground is not taken (tried again 5 s later). Nothing to record by hand. The same is on DeepStream → Pipeline → <b>Landing detection</b> (Collect normal frames, Take one now, See frames).'
     : 'The cameras\' own video (nothing re-encoded): frames for labelling, or a <b>staged test</b> — throws and placed objects, logged with the buttons that appear below while it runs. Then, in the list below: <b>2 Make frames → 3 Zip → 4 Send to laptop</b>.';
   estimate();
 }
@@ -106,7 +106,7 @@ function estimate() {
     $('rec-estimate').innerHTML = n && min
       ? `≈ <b>${frames.toLocaleString()}</b> frames (${n} camera${n > 1 ? 's' : ''} × ${fmtDur(min)}, one every ${every / 60} min), ≈ <b>${fmtBytes(frames * NORMAL_FRAME_B)}</b> on this Jetson. The spec wants 200–300 day and 200–300 night frames per camera.`
         + (S.data && !S.data.pipeline ? '<br><b style="color:var(--red)">The pipeline is not running: start it on the DeepStream page, or no frame is taken.</b>' : '')
-        + (noLand.length ? `<br><span class="warn-ink">No landing zone drawn for ${noLand.map(escapeHtml).join(', ')}: a frame is then skipped when anything is detected anywhere in it.</span>` : '')
+        + (noLand.length ? `<br><span class="warn-ink">No ground watched for ${noLand.map(escapeHtml).join(', ')} (tick “Also watch the ground” on its outside / inside region): a frame is then skipped when anything is detected anywhere in it.</span>` : '')
       : 'Choose the cameras and for how long.';
     $('rec-start').disabled = !n || !min;
     return;
@@ -306,7 +306,7 @@ function openPack(c) {
     $('pack-est').innerHTML = same ? `Already packed with these settings (${fmtBytes(p.bytes)}, ${p.parts} part${p.parts === 1 ? '' : 's'}): nothing to do. Choose another size or quality to pack again.`
       : `≈ <b>${fmtBytes(b)}</b> for ${(c.frames?.count || 0).toLocaleString()} frames (${over4g(b)}). JPEGs are compressed
       already, so zip only bundles them; a smaller frame size is what makes the package small. Training uses 640–1280 px.`
-      + (c.kind === 'normal' ? '<br><b>Normal frames: keep “As recorded”</b> — the landing-zone model is built at the pipeline\'s 1920×1080 (the zones\' coordinates); smaller frames lose small objects.' : '')
+      + (c.kind === 'normal' ? '<br><b>Normal frames: keep “As recorded”</b> — the landing memory is built at the pipeline\'s 1920×1080 (the zones\' coordinates); smaller frames lose small objects.' : '')
       + (vid ? `<br>With the video: + ${fmtBytes(vid)}.` : '');
     $('pack-form').querySelector('button[type=submit]').disabled = same;
   };

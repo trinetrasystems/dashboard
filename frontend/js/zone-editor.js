@@ -44,7 +44,6 @@ function ZoneEditor(root, opts) {
         <button data-tool="band" title="For throw alerts">4 · Throw band</button>` : `<button data-tool="outside" title="Needed: which side is outside">2 · Outside side</button>`}
       </div>
       <div class="seg zone-tools zone-more" data-ze="tools2" title="Only if needed">
-        ${team ? '<button data-tool="landing" title="Only for ground the outside / inside regions do not cover">Landing zone</button><button data-tool="outside" title="Only if no outside region is drawn">Outside side</button>' : ''}
         <button data-tool="ignore" title="Only if needed: nothing there ever alerts">No-detection</button>
         <button data-tool="watch" title="Rarely: a place for a custom rule">Watch</button>
       </div>
@@ -70,7 +69,6 @@ function ZoneEditor(root, opts) {
           <div><span class="sw" style="background:${COL.near}"></span><b>2 Outside region</b> → Loitering, the thrower (throws in); with “ground”: Unattended object, where a throw landed</div>
           <div><span class="sw" style="background:${COL.inside}"></span><b>3 Inside region</b> → the thrower of a throw out; with “ground”: Unattended object, where a throw landed</div>
           <div><span class="sw" style="background:${COL.band}"></span><b>4 Throw band</b> → Person throws something over the wall</div>
-          <div><span class="sw" style="background:${COL.landing}"></span><b>Landing zone</b> (if needed) → Unattended object; where a throw landed</div>
           <div><span class="sw" style="background:${COL.ignore}"></span><b>No-detection</b> (if needed) → nothing there alerts</div>
           <div><span class="sw" style="background:${COL.watch}"></span><b>Watch</b> (rarely) → only for a custom rule</div>
           <div>Inside the wall with no region: people are not reported (they belong there).</div>
@@ -307,6 +305,8 @@ function ZoneEditor(root, opts) {
   }
   async function save() {
     await finishDraft();
+    const nr = team && !S.zone.outside && S.zone.regions.find(r => r.kind === 'near');   // side removed from the list: the outside region gives it again
+    if (nr) S.zone.outside = [nr.points.reduce((a, p) => a + p[0], 0) / nr.points.length, nr.points.reduce((a, p) => a + p[1], 0) / nr.points.length];
     if (S.zone.line.length >= 2 && !S.zone.outside) { msg(team ? 'Draw the outside region (2) — it tells the line which side is outside.' : 'Mark the outside side first (tool “Outside side”).', false); return; }
     if (S.zone.regions.some(r => r.kind === 'band') && S.zone.line.length < 2) { msg('A throw band needs the perimeter line (the wall top) through it.', false); return; }
     try {
