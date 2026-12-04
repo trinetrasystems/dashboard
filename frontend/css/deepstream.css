@@ -197,9 +197,24 @@
 #lm-update { font-size: 18px; padding: 12px 22px; }
 @media (max-width: 900px) { .lm-how, .lm-grid, .lm-modes { grid-template-columns: 1fr; } }
 #lm-grid { max-height: 900px; }
-.zone-ground { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; font-size: 14px; color: var(--text-muted); }
-.zone-ground input { width: auto; height: auto; margin: 0; }
+/* "Watch for objects left here" (region ground flag): a big tick on its own line under the region name */
+.zone-item.has-ground { flex-wrap: wrap; }
+.zone-item.has-ground > span:first-child { flex: 1 1 0; min-width: 0; }
+.zone-ground { flex: 1 1 100%; min-width: 0; display: flex; align-items: flex-start; gap: 12px; margin: 2px 0;
+  padding: 10px 12px; border: 2px solid var(--border-bright); border-radius: 10px; background: var(--surface-2);
+  color: var(--text); font-size: 16.5px; line-height: 1.35; cursor: pointer; overflow-wrap: anywhere; }
+.zone-ground input { width: 24px; height: 24px; margin: 1px 0 0; padding: 0; flex: none; accent-color: var(--primary); cursor: pointer; }
+.zone-ground .zg-text { min-width: 0; }
+.zone-ground .zg-state { display: inline-block; padding: 0 9px; border-radius: 6px; font-weight: 800; letter-spacing: .03em;
+  background: var(--surface-3); color: var(--text-muted); border: 1px solid var(--border-bright); }
+.zone-ground small { display: block; margin-top: 3px; font-size: 14px; color: var(--text-muted); }
+.zone-ground.on { border-color: var(--green); background: var(--green-bg); }
+.zone-ground.on .zg-state { background: var(--green-ink); border-color: var(--green-ink); color: var(--surface); }
+.zone-ground.locked { cursor: not-allowed; border-style: dashed; opacity: .75; }
+.zone-ground.locked input { cursor: not-allowed; }
 .zone-cost { font-size: 14px; color: var(--text-muted); }
 .zone-cost.warn { color: var(--red-ink, #b91c1c); }
 [data-ze="name-form"] label.check { display: flex; flex-direction: row; gap: 8px; align-items: flex-start; font-weight: 400; }
-[data-ze="name-form"] label.check input { width: auto; height: auto; margin-top: 4px; }
+[data-ze="name-form"] label.check input[type="checkbox"] { width: 24px; height: 24px; margin-top: 1px; padding: 0; flex: none;
+  accent-color: var(--primary); cursor: pointer; }
+[data-ze="name-form"] label.check { color: var(--text); cursor: pointer; }
