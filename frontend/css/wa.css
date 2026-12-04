@@ -139,6 +139,9 @@ ul { list-style: none; }
 .logo-dark { display: none; }
 [data-theme="dark"] .logo-light { display: none; }
 [data-theme="dark"] .logo-dark { display: block; }
+/* Client logo (white-background picture): shown at its own size, never stretched; the rounded white
+   backing keeps it readable on the dark theme too */
+.brand-img.client-logo { width: 142px; max-width: 100%; height: auto; object-fit: contain; background: #fff; border-radius: 8px; }
 .brand-name {
   font-weight: 600; font-size: 15.5px; letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--text-dim); padding-left: 2px; white-space: nowrap;

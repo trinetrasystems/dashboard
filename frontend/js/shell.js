@@ -317,8 +317,7 @@ function renderSidebar() {
     + `<button class="side-action" id="sign-out" title="Sign out">${icon('log-out')}<span>Sign out</span></button>`;
   el.innerHTML = `
     <a class="brand" href="${firstAllowedPage() || 'index.html'}" aria-label="Trinetra Systems — Perimeter Security home">
-      <img class="brand-img logo-light" src="img/trinetra-logo-light.png" alt="Trinetra Systems">
-      <img class="brand-img logo-dark" src="img/trinetra-logo-dark.png" alt="Trinetra Systems">
+      <img class="brand-img client-logo" src="img/granules-logo.png" alt="Granules" width="142" height="49">
       <div class="brand-name">Perimeter Security</div>
     </a>
     ${groups}
