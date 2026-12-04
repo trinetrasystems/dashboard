@@ -371,7 +371,7 @@
     }
 
     /* ── Database Management ── */
-    const dbPager = pager('db-pager', () => loadDatabase(), 20);   // the Workplace Analytics pager
+    const dbPager = pager('db-pager', () => loadDatabase(), 10);   // the Workplace Analytics pager
     async function loadDatabase() {
       const tbody = document.getElementById('db-records');
       const thead = document.getElementById('db-thead');

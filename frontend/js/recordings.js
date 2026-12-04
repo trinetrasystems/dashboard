@@ -200,11 +200,14 @@ function sendCell(c) {
     ${btn('send', c.id, 'Send again', 'ghost')}`;
 }
 
+const recPager = pager('rec-pager', () => renderList());          // 10 rows a page, like every list (4 Dec 2026)
+const mkPager = pager('mk-pager', () => renderMarks());
+const detMarksPager = pager('det-marks-pager', () => renderDetail());
 function renderList() {
   // video recordings only: Normal-frames collections are the landing memory's (DeepStream → Landing memory, 29 Nov 2026)
   const list = S.data.captures.filter(c => c.kind !== 'normal');
   $('rec-count').textContent = list.length ? `${list.length} on this Jetson · ${fmtBytes(list.reduce((a, c) => a + c.video_bytes + (c.frames?.bytes || 0) + (c.pack?.bytes || 0), 0))}` : '';
-  $('rec-body').innerHTML = list.length ? list.map(c => `<tr class="${S.open === c.id ? 'rec-open' : ''}">
+  $('rec-body').innerHTML = list.length ? recPager.slice(list).map(c => `<tr class="${S.open === c.id ? 'rec-open' : ''}">
       <td><div class="who-name">${escapeHtml(c.name || c.id)}${c.kind === 'normal' ? ' <span class="tag dept">normal frames</span>' : ''}${c.marks_total ? ` <span class="tag warn">${c.marks_total} logged</span>` : ''}</div>
         <div class="who-sub">${c.cameras.map(x => escapeHtml(x.name)).join(', ')}</div>
         <div class="who-sub">${dayHm(c.start || c.created)}${c.minutes ? ` · ${fmtDur(c.minutes)}` : ''}${c.by ? ` · ${escapeHtml(c.by)}` : ''}</div>
@@ -235,7 +238,7 @@ async function renderDetail() {
       <td>${c.frames && c.frames.count ? `<a href="/api/captures/${c.id}/frame/${encodeURIComponent(x.name)}" target="_blank" rel="noopener">view</a>` : '<span class="muted">—</span>'}</td></tr>`).join('');
   $('det-marks-wrap').hidden = !c.marks_total;
   $('det-marks-hint').textContent = c.marks_total ? `${c.marks_total} entr${c.marks_total === 1 ? 'y' : 'ies'} · ground_truth.csv` : '';
-  $('det-marks').innerHTML = markRows(c, false);
+  $('det-marks').innerHTML = markRows(c, false, detMarksPager);
   try {
     const r = await apiGet(`/api/captures/${c.id}/log`);
     const pre = $('det-log'), atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
@@ -321,8 +324,8 @@ function openPack(c) {
 /* ════════ staged test log (a video recording that runs) ════════ */
 const EVENT = { throw: 'Thrown', placed: 'Placed', removed: 'Removed', note: 'Note' };
 const hms = (iso) => iso ? iso.slice(11, 19) : '';
-function markRows(c, del) {
-  const rows = (c.marks || []).slice().reverse();
+function markRows(c, del, pg) {
+  const rows = pg.slice((c.marks || []).slice().reverse());
   return rows.length ? rows.map(k => `<tr><td class="mono">${k.n}</td><td class="mono">${hms(k.at)}</td>
       <td><span class="tag ${k.event === 'throw' ? 'warn' : 'dept'}">${EVENT[k.event] || escapeHtml(k.event)}</span></td>
       <td>${escapeHtml(k.object)}</td><td>${escapeHtml(k.camera || 'all')}</td><td>${escapeHtml(k.mode)}</td>
@@ -343,7 +346,7 @@ function renderMarks() {
   }
   const obj = $('mk-obj');
   if (!obj.options.length) obj.innerHTML = S.data.mark_objects.map(o => `<option value="${o}">${o}</option>`).join('');
-  $('mk-body').innerHTML = markRows(c, true);
+  $('mk-body').innerHTML = markRows(c, true, mkPager);
   $('mk-card').dataset.id = c.id;
 }
 async function mark(ev, btnEl) {

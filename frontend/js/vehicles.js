@@ -1,7 +1,7 @@
 /* ────────────────────────────────────────────────────────────────────────────
  * VEHICLES PAGE (4 Dec 2026) — vehicles that came in / went out (pipeline: zones.VehicleCounter).
- * Watched by guards, not engineers: big numbers, photos, everyday words, few controls. The gate breakdown and the
- * gate filter appear only when there is more than one gate (counting line).
+ * Watched by guards, not engineers: big numbers, photos, everyday words, few controls. The gate filter appears only
+ * when there is more than one gate (counting line); no per-gate count cards (removed at the user's request, 4 Dec 2026).
  *   /api/vehicles/summary  → totals, per gate, per hour (one day) or per day (a range)
  *   /api/vehicles/events   → the vehicles, newest first, one page at a time
  *   /api/vehicles/export   → CSV (needs "Downloads")
@@ -42,15 +42,6 @@ async function loadSummary() {
     $('k-last-note').textContent = d.toDateString() === new Date().toDateString() ? 'today' : fmtDay(d);
   } else { $('k-last').textContent = '—'; $('k-last-note').textContent = `none ${span === 'today' ? 'today' : 'in this time'}`; }
 
-  // one small card per gate, only with 2+ gates; tapping a card shows only that gate
-  const box = $('vh-gates');
-  box.hidden = !multiGate();
-  if (multiGate()) {
-    box.innerHTML = VS.gates.map(g => `<button type="button" class="vh-gate${VS.gate === gateKey(g) ? ' on' : ''}" data-gate="${escapeHtml(gateKey(g))}">
-        <span class="vh-gate-name">${escapeHtml(g.line)}</span>
-        <span class="vh-gate-nums"><span class="in">${icon('arrow-down')}${g.in} in</span><span class="out">${icon('arrow-up')}${g.out} out</span></span>
-      </button>`).join('');
-  }
   const sel = $('f-gate');
   sel.hidden = !multiGate();
   const opts = `<option value="">All gates</option>` + VS.gates.map(g => `<option value="${escapeHtml(gateKey(g))}">${escapeHtml(g.line)}</option>`).join('');
@@ -137,8 +128,6 @@ async function refresh(resetPage = false) {
   finally { VS.busy = false; }
 }
 
-function setGate(key) { VS.gate = VS.gate === key ? '' : key; refresh(true); }
-
 onReady(() => {
   if (can('export')) $('export-btn').hidden = false;
   if (ME.role === 'support') $('vh-help').hidden = false;     // the Trinetra team only
@@ -148,7 +137,6 @@ onReady(() => {
     VS.dir = b.dataset.dir; refresh(true);
   });
   $('f-gate').addEventListener('change', (e) => { VS.gate = e.target.value; refresh(true); });
-  $('vh-gates').addEventListener('click', (e) => { const b = e.target.closest('[data-gate]'); if (b) setGate(b.dataset.gate); });
   $('export-btn').addEventListener('click', () => {
     location.href = `/api/vehicles/export?${q(VS.dir ? { direction: VS.dir } : {})}`;
   });

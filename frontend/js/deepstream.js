@@ -74,7 +74,7 @@ async function loadStatus() {
   if (st.cameras && missing.length) { note.className = 'ds-note warn'; note.textContent += ` No zones drawn for ${missing.join(', ')}: nothing is reported from ${missing.length > 1 ? 'them' : 'it'} (Perimeter zones tab).`; }
   if ((st.throw_no_band || []).length) { note.className = 'ds-note warn'; note.textContent += ` Throw detection is on for ${st.throw_no_band.join(', ')} but no throw band is drawn (Perimeter zones tab → Throw band).`; }
   const rows = st.state.streams || [];
-  $('ds-streams').innerHTML = rows.length ? rows.map(s => `<tr>
+  $('ds-streams').innerHTML = rows.length ? streamPager.slice(rows).map(s => `<tr>
       <td class="who-name">${escapeHtml(s.name)}<div class="who-sub">${escapeHtml(s.type)}${s.reconnects ? ` · ${s.reconnects} reconnects` : ''}</div></td>
       <td>${s.online ? '<span class="tag on_desk">Online</span>' : `<span class="tag bad">Offline</span>${s.reachable === false ? ' <span class="muted">not reachable</span>' : ''}`}</td>
       <td class="mono">${s.fps ?? 0}${s.throw ? `<div class="who-sub">throw: every frame${s.online && s.fps && s.fps < 20 ? ' · <span style="color:var(--red)">low fps</span>' : ''}</div>` : ''}</td>
@@ -183,6 +183,7 @@ async function saveConfig(patch, msgId) {
 }
 
 /* ════════ cameras ════════ */
+const streamPager = pager('ds-streams-pager', () => loadStatus());   // 10 rows a page (4 Dec 2026)
 const camPager = pager('cam-pager', () => renderCameras());     // the Workplace Analytics pager
 
 function renderCameras() {
