@@ -51,6 +51,7 @@ import config
 import dongle
 import ds_control
 import speaker
+import gpio
 import housekeeping
 import security
 
@@ -695,6 +696,7 @@ def _rule_alert_notify(alert: dict):
     see the alert on the dashboard)"""
     print(f"[alert] {alert['severity'].upper()} · {alert['rule_name']} · {alert['camera']} · {alert['message']}")
     speaker.on_alert(alert)                          # the Bluetooth speaker on the Jetson, when switched on
+    gpio.on_alert(alert)                             # relay outputs (siren / light) on the 40-pin header, when linked
     if _main_loop:
         asyncio.run_coroutine_threadsafe(fire_rule_alert(alert), _main_loop)
 
@@ -760,6 +762,26 @@ async def speaker_loop():
             speaker.repeat_tick([(r[0], bool(r[1])) for r in rows])
         except Exception as e:
             print(f"[speaker] repeat: {e!r}")
+
+
+async def gpio_loop():
+    """every 2 s: the relay pins an alert switched on go OFF once that alert is acknowledged (Ack, Ack all, False alarm
+    — any way) or its time is up (gpio.py)"""
+    while True:
+        await asyncio.sleep(2)
+        try:
+            ids = gpio.active_ids()
+            acked = []
+            if ids:
+                conn = db()
+                try:
+                    acked = [r[0] for r in conn.execute(
+                        f"SELECT id FROM alerts WHERE acknowledged=1 AND id IN ({','.join('?' * len(ids[:500]))})", ids[:500])]
+                finally:
+                    conn.close()
+            gpio.tick(acked)
+        except Exception as e:
+            print(f"[gpio] relay check: {e!r}")
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1333,6 +1355,7 @@ async def lifespan(app: FastAPI):
     backup_task = asyncio.create_task(backup_loop())
     offline_task = asyncio.create_task(offline_rules_loop())
     speaker_task = asyncio.create_task(speaker_loop())
+    gpio_task = asyncio.create_task(gpio_loop())
     if ds_control.available():
         ds_control.start()                           # DeepStream page: supervisor (keeps the pipeline running when wanted)
         print("[ds] DeepStream control on (pipeline restarted automatically when it was running)")
@@ -1348,7 +1371,7 @@ async def lifespan(app: FastAPI):
         print("[trinetra] shutting down")
         observer.stop()
         observer.join(timeout=2)
-        for t in (loiter_task, house_task, backup_task, offline_task, speaker_task):
+        for t in (loiter_task, house_task, backup_task, offline_task, speaker_task, gpio_task):
             t.cancel()
         if _DB_KEEPER is not None:
             _DB_KEEPER.close()
@@ -2154,6 +2177,7 @@ async def api_alert_ack(alert_id: int, request: Request):
                 )
     finally:
         conn.close()
+    gpio.on_ack([alert_id])                          # the relay pins this alert switched on: OFF
     return {"ok": True}
 
 
@@ -2381,6 +2405,7 @@ async def api_alerts_ack_all(request: Request):
     finally:
         conn.close()
     request.state.audit_target = f"{n} alert(s)"
+    gpio.on_ack(None)                                # every relay pin an alert switched on: OFF
     return {"ok": True, "acknowledged": n}
 
 
@@ -2426,6 +2451,7 @@ async def api_alert_false_alarm(alert_id: int, request: Request):
         _feedback_line(row, "false_alarm", ident, note)
     finally:
         conn.close()
+    gpio.on_ack([alert_id])                          # a false alarm needs no siren
     request.state.audit_target = f"#{alert_id} {row['rule_name'] or row['kind'] or ''} · {row['camera'] or ''}".strip()
     return {"ok": True, "learn": alert_rules.FEEDBACK_LEARN.get(row["kind"] or "dwell", "none")}
 
@@ -2662,6 +2688,119 @@ async def api_speaker_forget(request: Request):
     cfg.update(device="", device_name="", enabled=False)
     speaker.save(cfg)
     return _speaker_out()
+
+
+# ─── GPIO / Relay (Trinetra team; the host agent drives the pins, see gpio.py) ───
+def _gpio_out() -> dict:
+    return {"config": gpio.load(), "status": gpio.status(), "header": gpio.HEADER, "best": list(gpio.BEST),
+            "pins": {str(p): {"line": v[0], "offset": v[1], "use": v[2]} for p, v in gpio.PINS.items()},
+            "test_s": gpio.TEST_S, "hard_max_s": gpio.HARD_MAX_S, "alerts_open": len(gpio.active_ids())}
+
+
+def _gpio_pin(pin: str) -> int:
+    try:
+        return gpio.clean_pin(pin)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+def _gpio_name(cfg: dict, p: int) -> str:
+    label = cfg["pins"].get(str(p), {}).get("label")
+    return f"pin {p}" + (f" ({label})" if label else "")
+
+
+def _gpio_send(job: str, **kw):
+    if not gpio.request(job, **kw):
+        raise HTTPException(503, "The relay helper on the Jetson is not answering")
+
+
+@app.get("/api/gpio")
+def api_gpio():
+    return _gpio_out()
+
+
+@app.put("/api/gpio")
+async def api_gpio_save(request: Request):
+    try:
+        cfg = gpio.check_settings(await read_json(request), gpio.load())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    gpio.save(cfg)
+    request.state.audit_target = (f"{'Critical alerts' if cfg['which'] == 'critical' else 'All alerts'} · "
+                                  + (f"until Ack (max {cfg['ack_max_min']} min)" if cfg["mode"] == "ack" else f"{cfg['seconds']} s")
+                                  + (" · pins unlocked" if cfg["unlock"] else ""))
+    return _gpio_out()
+
+
+@app.put("/api/gpio/pins/{pin}")
+async def api_gpio_pin_save(pin: str, request: Request):
+    p = _gpio_pin(pin)
+    cfg = gpio.load()
+    try:
+        cfg["pins"][str(p)] = gpio.check_pin(await read_json(request), cfg["pins"].get(str(p), {}))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    gpio.save(cfg)
+    v = cfg["pins"][str(p)]
+    request.state.audit_target = (f"{_gpio_name(cfg, p)} · alerts {'on' if v['alerts'] else 'off'} · "
+                                  f"relay turns on with {v['relay'].upper()}")
+    return _gpio_out()
+
+
+@app.delete("/api/gpio/pins/{pin}")
+async def api_gpio_pin_forget(pin: str, request: Request):
+    p = _gpio_pin(pin)
+    cfg = gpio.load()
+    request.state.audit_target = _gpio_name(cfg, p)
+    cfg["pins"].pop(str(p), None)                    # the agent switches it OFF and lets the pin go
+    gpio.save(cfg)
+    return _gpio_out()
+
+
+@app.post("/api/gpio/pins/{pin}/switch")
+async def api_gpio_pin_switch(pin: str, request: Request):
+    p = _gpio_pin(pin)
+    body = await read_json(request)
+    if not isinstance(body.get("on"), bool):
+        raise HTTPException(400, "ON or OFF")
+    cfg = gpio.load()
+    if str(p) not in cfg["pins"]:                    # first use of the pin: the agent takes it (OFF), then switches
+        cfg["pins"][str(p)] = dict(gpio.PIN_DEFAULTS)
+        gpio.save(cfg)
+    _gpio_send("set", pin=p, on=body["on"])
+    request.state.audit_target = f"{_gpio_name(cfg, p)} {'ON' if body['on'] else 'OFF'}"
+    return _gpio_out()
+
+
+@app.post("/api/gpio/pins/{pin}/test")
+async def api_gpio_pin_test(pin: str, request: Request):
+    p = _gpio_pin(pin)
+    await read_json(request)
+    cfg = gpio.load()
+    if str(p) not in cfg["pins"]:
+        cfg["pins"][str(p)] = dict(gpio.PIN_DEFAULTS)
+        gpio.save(cfg)
+    _gpio_send("test", pin=p, seconds=gpio.TEST_S)
+    request.state.audit_target = f"{_gpio_name(cfg, p)} · {gpio.TEST_S} s"
+    return _gpio_out()
+
+
+@app.post("/api/gpio/test-alerts")
+async def api_gpio_test_alerts(request: Request):
+    await read_json(request)
+    pins = gpio.alert_pins(gpio.load())
+    if not pins:
+        raise HTTPException(400, "No pin is used for alerts yet — switch on “Use for alerts” on a pin first")
+    _gpio_send("test", pin=pins, seconds=gpio.TEST_S)
+    request.state.audit_target = "pins " + ", ".join(map(str, pins))
+    return _gpio_out()
+
+
+@app.post("/api/gpio/off-all")
+async def api_gpio_off_all(request: Request):
+    await read_json(request)
+    _gpio_send("off_all")
+    return _gpio_out()
 
 
 # ─── /images/{filename} — serve archived images ───────────────────────────

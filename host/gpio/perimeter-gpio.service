@@ -1,0 +1,19 @@
+[Unit]
+Description=Trinetra Perimeter - relay outputs on the 40-pin header (alert siren / light)
+After=local-fs.target
+
+[Service]
+Type=simple
+Environment=PERIMETER_DATA=/home/nvidia/PERIMETER_data
+ExecStart=/usr/bin/python3 -u /usr/local/lib/trinetra/perimeter-gpio.py
+# also after a crash: any pad the agent unlocked is put back, so the pin rests at its boot level (not driven)
+ExecStopPost=/usr/bin/python3 -u /usr/local/lib/trinetra/perimeter-gpio.py safe-off
+KillSignal=SIGTERM
+TimeoutStopSec=10
+Restart=always
+RestartSec=2
+Nice=-5
+MemoryMax=48M
+
+[Install]
+WantedBy=multi-user.target

@@ -102,6 +102,7 @@ PAGE_NEED = {
     "/users.html": "admin", "/alerts.html": ("live",),
     "/admins.html": "support", "/activity.html": "support", "/admin.html": "support", "/deepstream.html": "support",
     "/recordings.html": "support",
+    "/gpio.html": "support",                        # (5 Dec 2026: GPIO / Relay — relay outputs on the 40-pin header)
     "/vehicles.html": ("live",),                    # (4 Dec 2026: vehicle counting — as the Live page)
     "/site.html": ("@zones", "@landing", "@liveview", "@health"),     # the switched-on team tools (Settings → Client access)
 }
@@ -109,7 +110,7 @@ PAGE_LABELS = {"/alerts.html": "Alerts", "/": "Live", "/index.html": "Live", "/w
                "/visits.html": "Visits", "/users.html": "Users", "/admins.html": "Admin Accounts",
                "/activity.html": "Activity Logs", "/admin.html": "Settings",
                "/deepstream.html": "DeepStream", "/recordings.html": "Recordings", "/site.html": "Site",
-               "/vehicles.html": "Vehicles"}
+               "/vehicles.html": "Vehicles", "/gpio.html": "GPIO / Relay"}
 # where a signed-in person lands: the first page they may open
 PAGE_ORDER = ["/index.html", "/alerts.html", "/logs.html", "/site.html", "/users.html", "/admin.html"]
 
@@ -342,6 +343,8 @@ class Access:
             return ("@liveview",)
         if path.startswith(("/api/admins", "/api/audit", "/api/admin/")):
             return "support"
+        if path == "/api/gpio" or path.startswith("/api/gpio/"):
+            return "support"                               # GPIO / Relay: the Trinetra team only (never a feature switch)
         if path == "/api/detections/export" or path == "/api/vehicles/export":
             return ("export",)
         if path in ("/api/vehicles/summary", "/api/vehicles/events"):
@@ -463,6 +466,13 @@ AUDIT_RULES = [(m, re.compile(p + "$"), c, a) for m, p, c, a in [
     ("POST", r"/api/speaker/test", "alerts", "Test beep on the speaker"),
     ("POST", r"/api/speaker/connect", "alerts", "Connected a Bluetooth speaker"),
     ("POST", r"/api/speaker/forget", "alerts", "Removed the Bluetooth speaker"),
+    ("PUT", r"/api/gpio", "settings", "Changed the relay (GPIO) alert settings"),
+    ("PUT", r"/api/gpio/pins/(\d+)", "settings", "Changed a relay pin"),
+    ("DELETE", r"/api/gpio/pins/(\d+)", "settings", "Stopped using a relay pin"),
+    ("POST", r"/api/gpio/pins/(\d+)/switch", "settings", "Switched a relay pin"),
+    ("POST", r"/api/gpio/pins/(\d+)/test", "settings", "Tested a relay pin"),
+    ("POST", r"/api/gpio/test-alerts", "settings", "Tested the alert relay pins"),
+    ("POST", r"/api/gpio/off-all", "settings", "Switched every relay pin OFF"),
     ("PUT", r"/api/ds/config", "pipeline", "Changed cameras / pipeline settings"),
     ("PUT", r"/api/ds/zones/([^/]+)", "pipeline", "Drew perimeter zones"),
     ("PUT", r"/api/site/features", "settings", "Changed client access (team tools for the client)"),

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Perimeter Security · GPIO / Relay</title>
+<link rel="icon" type="image/png" href="img/favicon-32.png">
+<link rel="stylesheet" href="css/fonts.css">
+<link rel="stylesheet" href="css/wa.css">
+<link rel="stylesheet" href="css/alerts.css">
+<link rel="stylesheet" href="css/gpio.css">
+</head>
+<body>
+
+<div class="app">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <main class="main">
+    <header class="page-head">
+      <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open menu" data-icon="menu"></button>
+      <div class="page-title-wrap">
+        <h1 class="page-title">GPIO / Relay</h1>
+        <div class="page-sub">A siren, buzzer or light that switches on by itself when an alert comes</div>
+      </div>
+      <div class="head-controls">
+        <button class="icon-btn" id="theme-btn" aria-label="Toggle theme" data-icon="moon"></button>
+      </div>
+    </header>
+
+    <!-- is the helper on the Jetson running; do the pins need the pinmux -->
+    <div class="gp-status" id="gp-status" role="status">loading…</div>
+    <div class="gp-pinmux" id="gp-pinmux" hidden></div>
+
+    <div class="gp-top">
+    <div class="gp-left">
+    <div class="gp-safety"><span data-icon="alert"></span>
+      <div><b>Connect a relay module to a pin — never a buzzer, siren or light directly.</b>
+        A pin gives only 3.3 V and almost no current. Use a relay module with a <b>3.3 V trigger</b> and its own power;
+        the siren / light goes on the relay's contacts.
+        <div class="gp-wire"><span><b>IN</b> → the pin</span><span><b>GND</b> → a Ground pin</span><span><b>VCC</b> → the relay's own power</span></div></div></div>
+
+    <!-- ═══ alert link ═══ -->
+    <section class="card gp-settings">
+      <div class="card-head wrap"><div><h2 class="card-title"><span data-icon="bell"></span>When an alert comes</h2>
+        <div class="card-sub">the pins with “Use for alerts” switch ON · changes apply at once</div></div></div>
+      <div class="gp-set-grid">
+        <div class="gp-field">
+          <span class="as-label">Switch on for</span>
+          <div class="seg gp-seg" id="set-which" role="radiogroup" aria-label="Switch on for">
+            <button type="button" data-v="critical">Critical alerts only</button>
+            <button type="button" data-v="all">All alerts</button>
+          </div>
+        </div>
+        <div class="gp-field">
+          <span class="as-label">Stay on</span>
+          <div class="seg gp-seg" id="set-mode" role="radiogroup" aria-label="Stay on">
+            <button type="button" data-v="ack">Until someone presses Ack</button>
+            <button type="button" data-v="seconds">For some seconds</button>
+          </div>
+          <label class="gp-num" id="set-ack-wrap">Switch off by itself after
+            <input type="number" id="set-ack-max" min="1" max="30" step="1" inputmode="numeric"> minutes <small>(safety limit, 1–30)</small></label>
+          <label class="gp-num" id="set-sec-wrap" hidden>On for
+            <input type="number" id="set-seconds" min="5" max="300" step="1" inputmode="numeric"> seconds <small>(5–300)</small></label>
+        </div>
+      </div>
+      <div class="gp-actions">
+        <button class="btn big primary" id="test-alerts" type="button"><span data-icon="zap"></span>Test all alert pins (3 s)</button>
+        <button class="btn big" id="off-all" type="button"><span data-icon="power"></span>Switch every pin OFF</button>
+      </div>
+    </section>
+    </div>
+
+      <!-- ═══ the 40-pin header, drawn ═══ -->
+      <section class="card gp-header-card">
+        <div class="card-head"><div><h2 class="card-title">Find the pin</h2>
+          <div class="card-sub">the long double row of pins on the Jetson board (pin 1 is marked on the board) · tap a pin</div></div></div>
+        <div class="gp-header" id="gp-header" aria-label="40-pin header"></div>
+        <div class="gp-legend">
+          <span><i class="k-gpio"></i>can switch a relay</span><span><i class="k-best"></i>best choice</span>
+          <span><i class="k-on"></i>ON now</span><span><i class="k-3v3"></i>3.3 V</span><span><i class="k-5v"></i>5 V</span>
+          <span><i class="k-gnd"></i>Ground (relay GND)</span><span><i class="k-sys"></i>used by the Jetson</span>
+        </div>
+      </section>
+    </div>
+
+      <!-- ═══ the pins ═══ -->
+      <section class="card gp-pins-card">
+        <div class="card-head wrap"><div><h2 class="card-title">Pins</h2>
+          <div class="card-sub" id="pins-sub">every pin that can switch a relay</div></div>
+          <div class="seg gp-filter" id="pin-filter" role="tablist" aria-label="Show">
+            <button type="button" data-f="used">In use</button>
+            <button type="button" data-f="best">Best for a relay</button>
+            <button type="button" data-f="all">All pins</button>
+          </div></div>
+        <div class="gp-list" id="gp-list"><div class="gp-empty">loading…</div></div>
+        <div class="pager" id="pin-pager"></div>
+      </section>
+  </main>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="js/shell.js"></script>
+<script src="js/api.js"></script>
+<script src="js/gpio.js"></script>
+</body>
+</html>
