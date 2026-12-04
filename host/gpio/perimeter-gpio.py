@@ -32,6 +32,7 @@ import re
 import signal
 import struct
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -156,10 +157,7 @@ class FakeChip:
         return (PINS[pin][1], False, "")
 
     def _save(self):
-        DIR.mkdir(parents=True, exist_ok=True)
-        tmp = FAKE_FILE.with_name(".fake_pins.tmp")
-        tmp.write_text(json.dumps({str(p): v for p, v in sorted(self.levels.items())}))
-        os.replace(tmp, FAKE_FILE)
+        _write_safe(FAKE_FILE, json.dumps({str(p): v for p, v in sorted(self.levels.items())}))
 
     def request(self, pin, level) -> int:
         self.levels[pin] = int(bool(level))
@@ -318,7 +316,8 @@ def relock(pin=None):
 # ── the pins in use ────────────────────────────────────────────────────────────────────────────────────────────────
 def read_config():
     try:
-        m = CONFIG.stat().st_mtime
+        s = CONFIG.stat()
+        m = (s.st_mtime_ns, s.st_ino, s.st_size)     # os.replace = a new inode: no change missed in one clock tick
     except OSError:
         m = None
     if m == state["cfg_mtime"]:
@@ -380,12 +379,16 @@ def sync_pins():
             p["active_low"] = want[pin]["active_low"]    # the relay type changed: the same state, the other level
             drive(pin, p["on"], p["why"], p["until"])
         if p["handle"] is not None:
-            if state["cfg"]["unlock"] and unlock_allowed()[0]:
-                why = unlock(pin)
-                p["unlock_error"] = why or None
-            elif not state["cfg"]["unlock"] and pin in _saved():
-                relock(pin)
-                p["unlock_error"] = None
+            try:                                         # a refused /dev/mem must never stop the agent (relays + OFF)
+                if state["cfg"]["unlock"] and unlock_allowed()[0]:
+                    why = unlock(pin)
+                    p["unlock_error"] = why or None
+                elif not state["cfg"]["unlock"] and pin in _saved():
+                    relock(pin)
+                    p["unlock_error"] = None
+            except Exception as e:
+                p["unlock_error"] = f"unlock not possible: {getattr(e, 'strerror', None) or e}"
+                log(f"pin {pin}: {p['unlock_error']}")
 
 
 def release(pin):
@@ -518,10 +521,24 @@ def write_status(stopped=False):
           "unlock": state["cfg"].get("unlock", False), "unlock_allowed": ok, "unlock_why_not": why_not,
           "hard_max_s": HARD_MAX_S, "pins": pins, "last_alert": state["last_alert"], "job": state["job"],
           "error": state["error"], "stopped": stopped}
+    _write_safe(STATUS, json.dumps(st))
+
+
+def _write_safe(path: Path, text: str):
+    """root writes into a folder the container can write: never through a planted symlink (O_EXCL temp file, the
+    folder itself must not be a link)"""
     DIR.mkdir(parents=True, exist_ok=True)
-    tmp = STATUS.with_name(".status.tmp")
-    tmp.write_text(json.dumps(st))
-    os.replace(tmp, STATUS)
+    if DIR.is_symlink():
+        raise OSError(f"{DIR} is a symbolic link — not written")
+    fd, tmp = tempfile.mkstemp(dir=str(DIR), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def shutdown():
@@ -565,9 +582,13 @@ def main():
         log(f"running · data {DIR} · {CHIP.kind} {CHIP.path} · {len(state['pins'])} pin(s) in use, all OFF")
         while True:
             changed = False
-            if read_config():
-                sync_pins()
-                changed = True
+            try:
+                if read_config():
+                    sync_pins()
+                    changed = True
+            except Exception as e:                       # never stop the agent over one bad round
+                state["error"] = repr(e)[:200]
+                log("settings not applied:", repr(e))
             jobs = take_jobs()
             for j in jobs:
                 try:

@@ -1,6 +1,8 @@
 [Unit]
 Description=Trinetra Perimeter - relay outputs on the 40-pin header (alert siren / light)
 After=local-fs.target
+# never give up restarting (a give-up = no relay until someone looks)
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

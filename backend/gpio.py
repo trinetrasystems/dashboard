@@ -58,7 +58,8 @@ HEADER = [{"n": n, "kind": "gpio" if n in PINS else "gnd" if n in GROUND else _F
 
 DEFAULTS = {"which": "critical", "mode": "ack", "ack_max_min": 5, "seconds": 30, "unlock": False, "pins": {}}
 PIN_DEFAULTS = {"label": "", "alerts": False, "relay": "high"}
-_lock = threading.Lock()
+_lock = threading.RLock()                             # alert / Ack bookkeeping AND its job file: one order
+_seq = [0]
 
 
 def _write(path: Path, data):
@@ -121,7 +122,7 @@ def check_settings(raw: dict, cur: dict) -> dict:
                 raise ValueError(what)
             try:
                 n = int(float(v))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise ValueError(what)
             if not lo <= n <= hi or float(v) != n:
                 raise ValueError(what)
@@ -187,7 +188,10 @@ def request(job: str, **kw) -> bool:
             return False
         for p in pending[: len(pending) - MAX_PENDING + 1]:       # the newest counts, drop the oldest
             p.unlink(missing_ok=True)
-    _write(REQ / f"{time.time():.3f}-{secrets.token_hex(3)}.json", {"job": job, "at": datetime.now().isoformat(timespec="seconds"), **kw})
+    with _lock:                                       # the helper runs the jobs in file-name order: strictly rising
+        _seq[0] += 1
+        name = f"{time.time_ns():020d}-{_seq[0]:08d}-{secrets.token_hex(3)}.json"
+        _write(REQ / name, {"job": job, "at": datetime.now().isoformat(timespec="seconds"), **kw})
     return True
 
 
@@ -208,12 +212,12 @@ def on_alert(alert: dict):
             return
         pins, secs = alert_pins(cfg), on_seconds(cfg)
         aid = alert.get("alert_id")
-        request("alert", pins=pins, seconds=secs, until_off=cfg["mode"] == "ack",
-                alert_id=aid if isinstance(aid, int) else None)
-        with _lock:
+        with _lock:                                   # open first, then ON: an Ack at the same moment sees this alert
             act = _active()
-            act[str(aid if aid is not None else f"x{time.time():.0f}")] = {"until": time.time() + secs, "pins": pins}
+            act[str(aid if aid is not None else f"x{time.time_ns()}")] = {"until": time.time() + secs, "pins": pins}
             _write(ACTIVE_FILE, act)
+            request("alert", pins=pins, seconds=secs, until_off=cfg["mode"] == "ack",
+                    alert_id=aid if isinstance(aid, int) else None)
     except Exception as e:
         print(f"[gpio] alert → relay failed: {e!r}")
 
@@ -234,7 +238,7 @@ def on_ack(alert_ids=None):
             _write(ACTIVE_FILE, act)
             if act:
                 return False
-        request("alert_off", pins=pins)
+            request("alert_off", pins=pins)
         return True
     except Exception as e:
         print(f"[gpio] ack → relay off failed: {e!r}")
@@ -264,7 +268,7 @@ def tick(acknowledged_ids) -> bool:
             _write(ACTIVE_FILE, act)
             if act:
                 return False
-        request("alert_off", pins=pins)
+            request("alert_off", pins=pins)
         return True
     except Exception as e:
         print(f"[gpio] relay check: {e!r}")
