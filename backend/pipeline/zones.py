@@ -32,12 +32,17 @@ describe() does not look at them.
 (Zones saved before 25 Nov 2026 had "alert": [...] and "ignore": [...] lists: read as regions "Alert 1", "Ignore 1", …)
 No-go areas ("alert" regions) are gone since 29 Nov 2026 (the user): an old one is read but means nothing, and the next
 save drops it. A PERSON ON THE PERIMETER LINE (the line runs through the person's box) is the breach instead —
-"Person climbing over the wall" at once.
+"Person climbing over the wall". Since 5 Dec 2026 (the user: false alarms on the gate camera — people walking through the
+open gate, the gate-top line across their head / chest, or close past the pillar): the line must run through the LOWER
+part of the box (legs / hips, not head / chest; on a near-vertical piece of line through the middle of the box too) —
+climb_on_line / climb_pose — and in the live pipeline the same tracked person must stay so for CLIMB_HOLD_S (2 s;
+ClimbHold): walking past takes under a second, climbing several.
 
 describe(): the foot point of a box (bottom centre — where the object stands) decides:
     in an ignore region                → None (not reported)
     otherwise                          → {"kind": person|object, "regions": [names of the watch / near regions it is in],
-                                          "alert": a person on the perimeter line, "outside": outside the line}
+                                          "alert": a person on the perimeter line the climber's way (climb_pose;
+                                          the pipeline passes ClimbHold's verdict as climbing=), "outside": outside the line}
     nothing of the above (inside, no region)  → None
 cls(): the class written into the image file name (what the Logs / Visits pages show):
     Boundry-object (a person on the perimeter line) > outside-person / outside-object > zone-person / zone-object (a watch region)
@@ -47,6 +52,7 @@ only a watch region (custom rules) reports it. Vehicles are counted on the count
 A model trained on the perimeter classes themselves (label Boundry-object / outside-person / outside-object) keeps its
 meaning (alert / outside), and the drawn regions are still added.
 """
+import math
 import re
 
 BREACH = "Boundry-object"
@@ -229,8 +235,150 @@ def box_on_line(box, line) -> bool:
     return any(_segments_cross(pts[i], pts[i + 1], a, c) for i in range(len(pts) - 1) for a, c in sides)
 
 
-def describe(label: str, box, zone, frame_w: float, frame_h: float):
-    """box = (left, top, width, height) in pixels of a frame_w x frame_h frame → what the object means here, or None"""
+CLIMB_LOW_FRAC = 0.4       # Fix A: the line must run through the LOWEST 40 % of the person box (legs / hips at the wall top)
+CLIMB_STEEP_DEG = 60.0     # a perimeter segment steeper than this (degrees from the horizontal, x scaled by ASPECT) is
+                           # "near-vertical" (a pillar edge, a wall seen end-on) …
+CLIMB_STEEP_MID = 0.5      # … there the line must run through the MIDDLE 50 % of the box's width as well (inside that
+                           # lowest part): the body straddles the line, not just one edge of the box brushing past it
+CLIMB_HOLD_S = 2.0         # Fix B: on the line (Fix A) for this long, the same tracked person → the climbing breach
+CLIMB_GAP_S = 0.6          # a gap this short in the run (a frame or two missed, the box jittering off the line) is no break
+CLIMB_ANON_R = 0.05        # a person without a track id: the same person = within this many frame heights of the last box
+
+
+def _clip(a, b, rect):
+    """the part of the segment a → b inside rect (x0, y0, x1, y1), or None (Liang–Barsky)"""
+    x0, y0, x1, y1 = rect
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, a[0] - x0), (dx, x1 - a[0]), (-dy, a[1] - y0), (dy, y1 - a[1])):
+        if p == 0:
+            if q < 0:
+                return None
+            continue
+        r = q / p
+        if p < 0:
+            t0 = max(t0, r)
+        else:
+            t1 = min(t1, r)
+        if t0 > t1:
+            return None
+    return (a[0] + t0 * dx, a[1] + t0 * dy), (a[0] + t1 * dx, a[1] + t1 * dy)
+
+
+def climb_on_line(box, line, low_frac: float = CLIMB_LOW_FRAC, steep_deg: float = CLIMB_STEEP_DEG,
+                  steep_mid: float = CLIMB_STEEP_MID) -> bool:
+    """box = (left, top, width, height) as fractions of the frame: a person box the perimeter line runs through the way a
+    CLIMBER's does (5 Dec 2026, the user: the gate camera's false "climbing" alerts). Before, any box the line touched
+    was a climber (box_on_line): a person walking through the open gate (the gate-top line across the head / chest) or
+    close past the pillar was a Critical alert. A climber has the wall top at the legs / hips, so:
+      · the line must run through the LOWEST low_frac of the box (its full width, that strip's height), and
+      · on a near-vertical segment (steeper than steep_deg: the gate pillar's edge, a wall seen end-on) that is not
+        enough — a walker right beside such a line has it through the lower box too (it runs top to bottom through the
+        box's side). There the line must also pass through the MIDDLE steep_mid of the box's width inside that strip:
+        the body straddles the line. A box only brushed by its edge is no climber.
+    Why 60° and not 45°: the road-side camera's wall top is drawn at 40–55° (a wall running away from the camera) — a
+    real climber there must still count as "on the line" with the plain lower-part test. The gate camera's pillar edge
+    is 80° (the short corner piece at its top 56°, flat enough to count as the gate top).
+    One frame is never enough on its own in the live pipeline: ClimbHold (Fix B) wants this for CLIMB_HOLD_S.
+    Known limits (measured on 345 eye-labelled gate-camera frames, 5 Dec 2026): a person standing / walking BEHIND the
+    closed gate or the low wall shows only the upper body, the box ending at the gate top — in one picture exactly a
+    person standing on it, so still counted; and one sitting astride the wall top has the line at about 55 % of the box
+    height, above the lowest 40 % — not counted (low_frac 0.5 would count it)."""
+    if len(line or []) < 2:
+        return False
+    l, t, w, h = box[0], box[1], box[2], box[3]
+    r, b = l + w, t + h
+    low = (l, b - low_frac * h, r, b)
+    m = (1 - steep_mid) / 2 * w
+    mid = (l + m, b - low_frac * h, r - m, b)
+    pts = [_pt(p) for p in line]
+    for a, c in zip(pts, pts[1:]):
+        if not _clip(a, c, low):
+            continue
+        ang = math.degrees(math.atan2(abs(c[1] - a[1]), abs(c[0] - a[0]) * ASPECT))
+        if ang <= steep_deg or _clip(a, c, mid):
+            return True
+    return False
+
+
+def climb_pose(label: str, box, zone, frame_w: float, frame_h: float) -> bool:
+    """Fix A for one detection (box in pixels): a person (not a model's outside-person) whose box a perimeter line runs
+    through the way a climber's does (climb_on_line), not in a no-detection region. Geometry of one frame only."""
+    lab = (label or "").strip().lower()
+    if target_of(lab) != "person" or lab == OUTSIDE_PERSON:
+        return False
+    zone = zone or {}
+    if ignored(((box[0] + box[2] / 2) / frame_w, (box[1] + box[3]) / frame_h), zone):
+        return False
+    fb = (box[0] / frame_w, box[1] / frame_h, box[2] / frame_w, box[3] / frame_h)
+    return any(climb_on_line(fb, q["points"]) for q in perimeters(zone))
+
+
+class ClimbHold:
+    """Fix B (5 Dec 2026, the user): walking past the perimeter line takes under a second, climbing over the wall takes
+    several. The climbing breach ("Person climbing over the wall", Critical) is raised only when the SAME tracked person
+    has been on the line the climber's way (climb_pose, Fix A) for hold_s seconds; from then on every frame it stays so
+    is the breach (as before: the alert rule's own repeat / cooldown decides the messages). A gap of up to gap_s
+    between two such frames (a frame the detector missed, the box jittering off the line for a moment, the frame skip)
+    does not break the run; a longer one starts it again. Frames before hold_s are simply not breaches — the person is
+    still an outside / near / watch-region detection as usual.
+    A person WITHOUT a track id (the tracker has not taken the box on yet, or lost it): not dropped — a climber must not
+    escape the alert because the tracker missed him — but followed by place: the nearest such box of the same camera
+    within anon_r frame heights of the last one (and seen within gap_s) is the same person; the same hold_s applies.
+    At most max_anon such places per camera (the oldest goes). Entries not seen for forget_s are dropped (prune):
+    the memory stays bounded."""
+
+    def __init__(self, hold_s: float = CLIMB_HOLD_S, gap_s: float = CLIMB_GAP_S, forget_s: float = 10.0,
+                 anon_r: float = CLIMB_ANON_R, max_anon: int = 32):
+        self.hold_s, self.gap_s, self.forget_s = float(hold_s), float(gap_s), float(forget_s)
+        self.anon_r, self.max_anon = float(anon_r), int(max_anon)
+        self.t = {}                                   # (camera, track | ("anon", n)) → [run start, last on, last seen, foot]
+        self.n_anon = 0
+
+    def _anon_key(self, cam, foot, now):
+        best, key = None, None
+        for k, st in self.t.items():
+            if k[0] != cam or not isinstance(k[1], tuple) or now - st[1] > self.gap_s:
+                continue
+            d = (((st[3][0] - foot[0]) * ASPECT) ** 2 + (st[3][1] - foot[1]) ** 2) ** 0.5
+            if d <= self.anon_r and (best is None or d < best):
+                best, key = d, k
+        if key is None:
+            mine = sorted((k for k in self.t if k[0] == cam and isinstance(k[1], tuple)), key=lambda k: self.t[k][2])
+            for k in mine[:max(0, len(mine) - self.max_anon + 1)]:
+                del self.t[k]
+            self.n_anon += 1
+            key = (cam, ("anon", self.n_anon))
+        return key
+
+    def update(self, cam: str, track, on: bool, foot, now: float) -> bool:
+        """on = climb_pose() of this frame's box; foot = (x, y) fractions → True while it is the climbing breach"""
+        if track is None:
+            if not on:
+                return False                          # (an untracked box off the line: nothing to remember)
+            k = self._anon_key(cam, foot, now)
+        else:
+            k = (cam, track)
+        st = self.t.get(k)
+        if not on:
+            if st is not None:
+                st[2], st[3] = now, foot
+            return False
+        if st is None or st[0] is None or now - st[1] > self.gap_s:
+            st = [now, now, now, foot]                # a new run starts on this frame
+        st[1], st[2], st[3] = now, now, foot
+        self.t[k] = st
+        return now - st[0] >= self.hold_s
+
+    def prune(self, now: float):
+        for k in [k for k, v in self.t.items() if now - v[2] > self.forget_s]:
+            del self.t[k]
+
+
+def describe(label: str, box, zone, frame_w: float, frame_h: float, climbing=None):
+    """box = (left, top, width, height) in pixels of a frame_w x frame_h frame → what the object means here, or None.
+    climbing: the live pipeline's verdict for this person (ClimbHold: on the line the climber's way for CLIMB_HOLD_S);
+    None (tools, tests, anything without tracks) = this frame's geometry alone decides (climb_pose)."""
     zone = zone or {}
     foot = ((box[0] + box[2] / 2) / frame_w, (box[1] + box[3]) / frame_h)
     if any(in_polygon(foot, r["points"]) for r in regions(zone, "ignore")):
@@ -247,9 +395,8 @@ def describe(label: str, box, zone, frame_w: float, frame_h: float):
             names.append(r["name"])
             near = near or r["kind"] == "near"
     if target_of(lab) == "person" and lab != OUTSIDE_PERSON and \
-            any(box_on_line((box[0] / frame_w, box[1] / frame_h, box[2] / frame_w, box[3] / frame_h), q["points"])
-                for q in perimeters(zone)):
-        alert = True                                  # a person ON the perimeter line: climbing over the wall
+            (climb_pose(lab, box, zone, frame_w, frame_h) if climbing is None else climbing):
+        alert = True                                  # a person ON the perimeter line (legs / hips): climbing over the wall
         names.append(CROSSED_REGION)
     outside = lab in (OUTSIDE_PERSON, OUTSIDE_OBJECT) or is_outside(foot, zone)
     if not (names or alert or outside):
@@ -784,4 +931,61 @@ if __name__ == "__main__":                            # python3 zones.py: self-t
                 "regions": many + [{**band, "points": [[0.1, 0.4], [0.9, 0.4], [0.9, 0.6], [0.1, 0.6]]}], "counts": cnt})
     assert len(zz["regions"]) == 9 and len(zz["counts"]) == 4 and all(_extended_side(q["outside"], q["points"]) * _extended_side((0.5, 0.2), q["points"]) > 0 for q in zz["perimeters"]), zz["perimeters"]
     assert is_outside((0.5, 0.3), zz) and not is_outside((0.5, 0.7), zz)
+    # climbing (5 Dec 2026): Fix A — the line through the lower part of the box (legs / hips), not the head / chest
+    H_ = [[0, 0.5], [1, 0.5]]
+    walker = (0.45, 0.4, 0.05, 0.4)                                            # feet at 0.8: the line across the chest
+    assert box_on_line(walker, H_) and not climb_on_line(walker, H_)            # (was a climber before)
+    assert climb_on_line((0.45, 0.25, 0.05, 0.35), H_)                          # line at 71 % of the box: the hips
+    assert climb_on_line((0.45, 0.32, 0.05, 0.18), H_)                          # standing on the wall top (feet on it)
+    assert not climb_on_line((0.45, 0.45, 0.05, 0.4), H_)                       # line at 12 %: hanging on by the hands
+    assert describe("person", (450, 400, 50, 400), z, 1000, 1000) is None       # walking through the gate: nothing
+    V_ = [[0.5, 0.0], [0.5, 1.0]]                                               # near-vertical (a pillar edge)
+    assert not climb_on_line((0.48, 0.4, 0.1, 0.3), V_)                         # beside it, the box edge over it: no
+    assert climb_on_line((0.46, 0.4, 0.08, 0.3), V_)                            # straddling it: yes
+    D_ = [[0.78, 0.13], [0.99, 0.54]]                                           # the road-side camera's 50° wall top
+    assert climb_on_line((0.86, 0.19, 0.04, 0.12), D_) and box_on_line((0.83, 0.28, 0.04, 0.12), D_) and \
+        not climb_on_line((0.83, 0.28, 0.04, 0.12), D_)                        # legs on it: yes; only the head: no
+    zv = {"line": V_, "outside": [0.9, 0.5]}
+    assert describe("person", (480, 400, 100, 300), zv, 1000, 1000)["alert"] is False
+    # the pipeline's verdict wins: climbing=False → no breach even on the line, True → breach; a Boundry-object model:
+    d_on = describe("person", (450, 250, 50, 350), z, 1000, 1000)
+    assert d_on["alert"] and CROSSED_REGION in d_on["regions"]
+    d_wait = describe("person", (450, 250, 50, 350), z, 1000, 1000, climbing=False)
+    assert d_wait is None or (not d_wait["alert"] and CROSSED_REGION not in d_wait["regions"]), d_wait
+    assert describe("person", (450, 250, 50, 350), z, 1000, 1000, climbing=True)["alert"]
+    assert describe(BREACH, (450, 600, 50, 100), z, 1000, 1000, climbing=False)["alert"]   # the model's own label stands
+    assert not climb_pose("car", (450, 250, 50, 350), z, 1000, 1000) and not climb_pose(OUTSIDE_PERSON, (450, 250, 50, 350), z, 1000, 1000)
+    assert not climb_pose("person", (450, 250, 50, 350), {**z, "regions": [{"name": "N", "kind": "ignore",
+                          "points": [[0.4, 0.4], [0.6, 0.4], [0.6, 0.7], [0.4, 0.7]]}]}, 1000, 1000)   # no-detection region
+    # Fix B — ClimbHold: 15 frames a second; on the line 1 s (walking past) → never; 3 s (climbing) → from 2 s on
+    ch = ClimbHold()
+    assert not any(ch.update("c", 5, True, (0.5, 0.5), k / 15) for k in range(15))
+    assert not any(ch.update("c", 5, False, (0.5, 0.6), 1 + k / 15) for k in range(15))     # walked on
+    got = [ch.update("c", 6, True, (0.5, 0.5), k / 15) for k in range(45)]
+    assert not any(got[:30]) and all(got[30:]), got.index(True)
+    ch = ClimbHold()                                                            # a 0.4 s gap (missed frames): one run
+    ts = [k / 15 for k in range(15)] + [1.4 + k / 15 for k in range(12)]
+    assert [ch.update("c", 7, True, (0.5, 0.5), t) for t in ts][-1] is True
+    ch = ClimbHold()                                                            # off the line for 1 s: starts again
+    ts = [k / 15 for k in range(15)] + [2.0 + k / 15 for k in range(15)]
+    assert not any(ch.update("c", 8, True, (0.5, 0.5), t) for t in ts)
+    ch = ClimbHold()                                                            # off-line frames in between (< gap): one run
+    seq = [(k / 15, k % 4 != 3) for k in range(42)]
+    assert [ch.update("c", 9, on, (0.5, 0.5), t) for t, on in seq][-1] is True
+    ch = ClimbHold(hold_s=1.0)                                                  # configurable
+    assert [ch.update("c", 1, True, (0.5, 0.5), k / 15) for k in range(16)][-1] is True
+    # no track id: followed by place — a climber still alerts; two people far apart are two runs; bounded
+    ch = ClimbHold()
+    assert [ch.update("c", None, True, (0.5 + 0.001 * k, 0.5), k / 15) for k in range(31)][-1] is True
+    ch = ClimbHold()
+    alt = [ch.update("c", None, True, (0.2 if k % 2 else 0.8, 0.5), k / 15) for k in range(31)]
+    assert alt[-1] is True and sum(1 for k in ch.t if isinstance(k[1], tuple)) == 2
+    ch = ClimbHold(max_anon=4)
+    for k in range(20):
+        ch.update("c", None, True, (0.04 * k, 0.5), 0.0)
+    assert len(ch.t) == 4
+    assert not ch.update("c", None, False, (0.5, 0.5), 0) and len(ch.t) == 4   # off the line, no id: nothing kept
+    for k in range(100):
+        ch.update("c", k, True, (0.5, 0.5), float(k))
+    ch.prune(200.0); assert not ch.t
     print("zones self-test ok")

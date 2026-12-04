@@ -122,7 +122,8 @@ LANDING_RULES = [
 # pipeline decides); its landing joins that one alert. "Unattended object" = two rules with ONE time: an object the
 # detector sees in a near-wall region (dwell, *near) and a new object the landing memory finds in a landing zone
 # (*unattended; the time goes to the landing worker: ds/landing/alert_times.json) — people around it or not.
-# Loitering = a person in a near-wall region for the set time. Climbing = a person on the perimeter line, at once.
+# Loitering = a person in a near-wall region for the set time. Climbing = a person on the perimeter line — since 5 Dec
+# 2026 the pipeline marks it only when the line runs through the person's legs / hips for 2 s (zones.ClimbHold), then at once.
 DEFAULT_RULES = [
     {"name": "Person threw something over the wall", "type": "presence", "region": "*thrower", "target": "any",
      "severity": "critical", "cooldown": 1},

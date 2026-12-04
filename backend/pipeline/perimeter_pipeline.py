@@ -8,7 +8,10 @@ config_run.json (written by ds_control.py from the DeepStream page):
    "labels": [...], "save_every_s": 5, "frame_skip": 2, "loop_files": true, "incoming": "/root/PERIMETER/data/incoming"}
 Pipeline: N x nvurisrcbin → nvstreammux 1920x1080 → nvinfer (YOLO) → nvtracker → nvvideoconvert RGBA → probe → fakesink.
 Per frame, every detection is placed in the camera's zones (zones.py): a person ON the perimeter line (the line runs
-through the box) → Boundry-object (breach: climbing over the wall), outside the perimeter line → outside-person / outside-object, inside → nothing. One whole frame per camera
+through the box) → Boundry-object (breach: climbing over the wall), outside the perimeter line → outside-person / outside-object, inside → nothing.
+Climbing since 5 Dec 2026 (the user, gate camera false alarms): the line must run through the person's legs / hips
+(zones.climb_pose) and the same tracked person must stay so for 2 s (zones.ClimbHold; config "climb_cfg" {"hold_s",
+"gap_s"}) — walking past the line takes under a second. One whole frame per camera
 and class at most every save_every_s seconds is written to incoming/ as <camera>_<class>_<YYYYMMDD-HHMMSS>.jpg (960x540,
 boxes + zones drawn) — exactly what the dashboard ingests. Live view: every 2 s per camera a 960x540 frame (zones +
 boxes) in /dev/shm/perimeter_snap/<camera>.jpg, and the same frame without drawings in <camera>.clean.jpg (zone drawing).
@@ -19,7 +22,8 @@ frames" recording runs (ds/run/sampling.json, from the Recordings page) one clea
 N s goes to that recording — never one with something detected in a landing zone (the PatchCore banks must hold only
 normal scenes). Band / landing / near regions are drawn on the live view.
 Throw over the wall (throw.py, spec §7.4): for a throw camera with a throw band + the perimeter line, every frame's band
-(only that strip, grey) goes to the camera's own worker thread through a short queue (the oldest dropped and counted
+(only that strip, grey) + the frame's person and vehicle boxes (their motion is never a throw; vehicles since 5 Dec
+2026: the sliding gate / vehicles along it) goes to the camera's own worker thread through a short queue (the oldest dropped and counted
 when the worker is behind: the pipeline never waits). A throw → ds/throws/events.jsonl + a review picture
 ds/throws/<YYYYmmdd>/<camera>_<time>.jpg + a THROW log line; no client alert yet (the alert logic comes later). Days older
 than the image retention are deleted. Person crossed the wall (zones.LineCrossing): a tracked person outside the line
@@ -176,6 +180,8 @@ class App:
         self._wd = (0, 0, time.monotonic())
         os.makedirs(SNAPS, exist_ok=True); os.makedirs(self.incoming, exist_ok=True)
         self.crossing = Z.LineCrossing()
+        cc = self.cfg.get("climb_cfg") or {}                # optional: {"hold_s": 2.0, "gap_s": 0.6} (zones.ClimbHold)
+        self.climb = Z.ClimbHold(**{k: float(cc[k]) for k in ("hold_s", "gap_s", "forget_s", "anon_r") if k in cc})
         self.counter = Z.VehicleCounter()                  # vehicles over the counting lines (the Vehicles tab)
         self.vcount = collections.Counter()                # (camera, line, in|out) → this run
         self.throws_dir = self.cfg.get("throws_dir") or f"{DATA}/ds/throws"
@@ -336,12 +342,12 @@ class App:
                 while not q:
                     self.throw_cv.wait(1.0)
                 item = q.popleft()
-            fno, t, wall, crop, persons, mode, col = item
+            fno, t, wall, crop, persons, vehicles, mode, col = item
             det = self.throw_det.get(cam)
             if det is None or not det.ok or crop.shape != (det.box[3] - det.box[1], det.box[2] - det.box[0]):
                 continue                                     # zones changed while this frame waited
             try:
-                for ev in det.feed(fno, t, crop, persons, col):
+                for ev in det.feed(fno, t, crop, persons, col, vehicles=vehicles):
                     self.write_throw(cam, det, ev, wall, mode)
             except Exception as e:
                 log(f"THROW {cam}: worker error (carries on): {e!r}")
@@ -472,6 +478,7 @@ class App:
             if self.throw_n[(cam, "copy_errors")] <= 3: log(f"THROW {cam}: band copy failed: {e!r}")
             return
         persons = [b for b, _c, lab, _f in boxes if Z.target_of(lab) == "person"]
+        vehicles = [b for b, _c, lab, _f in boxes if Z.is_vehicle(lab)]   # (5 Dec 2026) their motion is no throw either
         self.cam_frame[cam] += 1
         q = self.throw_q[cam]
         with self.throw_cv:
@@ -479,7 +486,7 @@ class App:
                 q.popleft(); self.throw_n[(cam, "dropped")] += 1
             # the colour copy goes along for the alert picture (kept by the detector for 16 frames); a worker behind by
             # 8+ frames gets the grey one only — the RAM stays small (alert_image then draws without the object's patch)
-            q.append((self.cam_frame[cam], now, wall, crop, persons, self.modes[cam].mode, col if len(q) < 8 else None))
+            q.append((self.cam_frame[cam], now, wall, crop, persons, vehicles, self.modes[cam].mode, col if len(q) < 8 else None))
             self.throw_cv.notify_all()
 
     # ---- pipeline (as Workplace Analytics)
@@ -714,8 +721,12 @@ class App:
             o = pyds.NvDsObjectMeta.cast(lo.data); r = o.rect_params
             lab = self.labels[o.class_id] if 0 <= o.class_id < len(self.labels) else str(o.class_id)
             b = (r.left, r.top, r.width, r.height)
-            d = Z.describe(lab, b, zone, MUX_W, MUX_H)
             tid = int(o.object_id) if o.object_id < 2**53 else None
+            # climbing (5 Dec 2026): on the line the climber's way (legs / hips) for CLIMB_HOLD_S, the same person
+            climbing = self.climb.update(cam, tid, Z.climb_pose(lab, b, zone, MUX_W, MUX_H),
+                                         ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), time.monotonic()) \
+                if Z.target_of(lab) == "person" else None
+            d = Z.describe(lab, b, zone, MUX_W, MUX_H, climbing=climbing)
             if Z.target_of(lab) == "person" and self.crossing.update(   # (never in a no-detection region: zones.py)
                     cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone, time.monotonic()):
                 d = dict(d or {"kind": "person", "regions": [], "alert": False, "outside": False, "near": False})
@@ -949,6 +960,7 @@ class App:
                                    if s["name"] in self.land else None}
                        for i, s in enumerate(self.srcs)]
             self.crossing.prune(mono)
+            self.climb.prune(mono)
             self.counter.prune(mono)
             self.prune_throws()
             st = {"running": True, "started": self.started, "pid": os.getpid(), "updated": datetime.now().isoformat(timespec="seconds"),

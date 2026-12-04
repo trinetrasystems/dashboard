@@ -3,11 +3,14 @@ tracks → path test. No GStreamer here: the pipeline feeds it every frame's ban
 (throw_replay.py) feeds it video files, the tests feed it made-up pictures — the same code everywhere.
 
     det = ThrowDetector(zone, cfg)            zone: the camera's zones (fractions: line, outside, band regions)
-    events = det.feed(frame_no, t, gray_crop, persons, colour)
+    events = det.feed(frame_no, t, gray_crop, persons, colour, vehicles=vehicles)
         gray_crop  the band's bounding box (det.box, streammux pixels) of this frame, 8-bit grey
         colour     optional: the same crop in colour (RGBA as the pipeline copies it, or BGR), kept for the last
                    keep_frames frames only — for the alert picture (alert_image), never for the detection
         persons    [(left, top, width, height)] person boxes of this frame in streammux pixels (their motion is ignored)
+        vehicles   optional (5 Dec 2026), the same for vehicle boxes (zones.VEHICLE_LABELS: car, truck, bus, motorcycle,
+                   bicycle, …): a vehicle passing along the gate is no thrown object (its motion is ignored too). A
+                   keyword of its own at the end, so every older call (persons only) works as before.
         → [event] for every track that passed the path test on this frame (ThrowCandidate = ThrowConfirmed while the
           optional classifier is off, spec §7.4.6)
 
@@ -15,7 +18,8 @@ tracks → path test. No GStreamer here: the pipeline feeds it every frame's ban
               frames only teach the background
 2 scene gate  more than scene_change_frac of the band moving at once (headlights, IR switching, shake) → frame skipped,
               tracks kept (a throw is not lost to one bright frame)
-3 spots       median 3, open + close, connected components; area blob_area_px; spots on a person (IoA > 0.2) dropped
+3 spots       median 3, open + close, connected components; area blob_area_px; spots on a person (IoA > person_ioa) or
+              on a vehicle (IoA > vehicle_ioa, 5 Dec 2026) dropped
 4 tracks      constant-velocity prediction, greedy nearest neighbour within gate_px of the prediction; a 2-point track
               may jump up to max_step_px (no velocity known yet — a throw near the camera moves fast); max_missed_frames
 5 path test   when a track ends, or has min_track_points after crossing the line (an early decision = a fast alert):
@@ -23,7 +27,9 @@ tracks → path test. No GStreamer here: the pipeline feeds it every frame's ban
               the inside, "out" = from the inside to the outside; both by default since 28 Nov 2026 — the event's "dir"
               says which) · median speed ≥ min_speed · x(t) linear and
               y(t) quadratic fit within max_fit_rms with gravity (y accelerates downwards) — or a straight line within
-              the limit (accept_straight_line) · no reversal of direction · not on the same spot (min path length)
+              the limit (accept_straight_line) · no reversal of direction · not on the same spot (min path length) ·
+              OVER the line, not along it (5 Dec 2026): depth square to the crossed line ≥ min_across_px ("shallow") and
+              travel ≥ min_cross_deg away from the line's direction ("parallel") — the sliding gate / a vehicle's edge
 Every decided track is counted by its reason (state file: what the site's normal motion looks like).
 """
 import math
@@ -37,7 +43,19 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
             "min_fit_points": 5, "min_side_points": 2, "min_speed_px_per_frame": 8.0, "max_fit_rms_px": 5.5,
             "fit_rms_per_size": 0.35, "accept_straight_line": True, "trim_from_points": (7, 10),
             "x_degree": 2, "dirs": ("in", "out"), "var_init": 0, "clutter_frac": 0.5, "stall_px": 0.5, "max_stalls": 0,
-            "max_spots": 60, "max_tracks": 120, "min_path_px": 40, "stationary_after": 8, "crop_px": 96, "keep_frames": 16}
+            "max_spots": 60, "max_tracks": 120, "min_path_px": 40, "stationary_after": 8, "crop_px": 96, "keep_frames": 16,
+            "vehicle_ioa": 0.2, "min_cross_deg": 15.0, "min_across_px": 20}
+# vehicle_ioa (5 Dec 2026, the user): a spot more than this much (of its own area) on a vehicle box of the frame is
+# dropped, as on a person (person_ioa) — a vehicle passing along the gate (a load of drums on a tempo, the bus front)
+# made "throws" on the gate camera.
+# min_cross_deg / min_across_px (5 Dec 2026, the user: the sliding gate's top edge streaking along the line made "thrown
+# out" alerts): a throw goes OVER the line, so the path's depth square to the line it crosses (the nearest segment at the
+# crossing point; the spread of all its points measured square to that segment) must be at least min_across_px
+# ("shallow": an edge gliding along the line top and wobbling a few px over it), and its travel at least min_cross_deg
+# away from that segment's direction (angle of (depth, first → last point along the segment); "parallel"). Square to
+# the drawn line, not "vertical": over a wall seen end-on (a near-vertical line, the user's clip 1) a real throw moves
+# sideways. Measured: the user's 3 real clips 83–89° / 102–447 px, the 6 site-like test videos' throws 66–90° /
+# >= 160 px, this file's straight test throw 26° / 108 px; the gate camera's sliding-gate streak 3.5° / 37 px.
 # fit_rms_per_size: the fit tolerance grows with the object (max_fit_rms_px or this x its typical width, √area): the
 # centre of a big motion-blurred streak wobbles a few pixels, a small dot's does not.
 # blob_area_px: the spec's (3, 150) is the area of a still object; a thrown one is a motion-blurred streak (a 10 px
@@ -120,11 +138,47 @@ def crossing(sides, dirs=("in", "out")):
     return None, None
 
 
+def across_line(pts, line, at):
+    """how a track [(frame, x, y)] goes over the line segment nearest to `at` (its crossing point), in pixels →
+    (angle in degrees between its travel and that segment: 0 = along it, 90 = straight across; its depth across the
+    segment's line: how far the track's points lie apart measured square to it)"""
+    best, seg = None, None
+    for i in range(len(line) - 1):
+        d = _seg_dist(at[0], at[1], line[i], line[i + 1])
+        if best is None or d < best:
+            best, seg = d, (line[i], line[i + 1])
+    (ax, ay), (bx, by) = seg
+    L = math.hypot(bx - ax, by - ay) or 1.0
+    ux, uy = (bx - ax) / L, (by - ay) / L                     # along the segment
+    s = [(x - ax) * -uy + (y - ay) * ux for _f, x, y in pts]  # signed distance square to it, every point
+    along = abs((pts[-1][1] - pts[0][1]) * ux + (pts[-1][2] - pts[0][2]) * uy)
+    across = max(s) - min(s)
+    return math.degrees(math.atan2(across, along)), across
+
+
 def path_test(pts, line, outside, cfg=None, areas=None):
     """pts = [(frame, x, y)] in pixels; line / outside in the same pixels; areas = the spots' areas (optional) →
     (ok, reason, metrics; metrics["dir"] = "in" | "out" once it crossed). Pure geometry (no pictures): the unit tests
-    call this with made-up tracks."""
+    call this with made-up tracks.
+    A path that passes the shape tests must also go OVER the line, not along it (5 Dec 2026, the user: the sliding gate
+    and vehicles along the gate made "throws"): its depth square to the line it crosses (the nearest segment at the
+    crossing) at least min_across_px ("shallow"), and its travel at least min_cross_deg away from that segment's
+    direction ("parallel"). Square to the LINE, not "vertical": a wall seen end-on is a near-vertical line, and a real
+    throw over it moves sideways in the picture (the user's clip 1)."""
     c = {**DEFAULTS, **(cfg or {})}
+    ok, reason, m = _path_shape(pts, line, outside, c, areas)
+    if ok:
+        deg, across = across_line(pts, line, m["crossing_xy"])
+        m["cross_deg"], m["across_px"] = round(deg, 1), round(across)
+        if across < c["min_across_px"]:
+            return False, "shallow", m
+        if deg < c["min_cross_deg"]:
+            return False, "parallel", m
+    return ok, reason, m
+
+
+def _path_shape(pts, line, outside, c, areas=None):
+    """path_test without the over-the-line test: crossing, travel, speed, no zigzag, the gravity fit"""
     tol = c["max_fit_rms_px"]
     if areas:
         tol = max(tol, c["fit_rms_per_size"] * math.sqrt(sorted(areas)[len(areas) // 2]))
@@ -241,7 +295,7 @@ class ThrowDetector:
         self.debug = [] if self.c.get("debug") else None
 
     # ── spots ─────────────────────────────────────────────────────────────────────────────────────────────
-    def _spots(self, crop, persons):
+    def _spots(self, crop, persons, vehicles=()):
         cv2, np = self.cv2, self.np
         fg = self.mog.apply(crop)
         fg = cv2.bitwise_and(fg, self.mask)
@@ -265,6 +319,9 @@ class ThrowDetector:
             if persons and any(self._ioa((bx, by, bw, bh), p) > self.c["person_ioa"] for p in persons):
                 self.stats["spots_on_person"] += 1
                 continue
+            if vehicles and any(self._ioa((bx, by, bw, bh), v) > self.c["vehicle_ioa"] for v in vehicles):
+                self.stats["spots_on_vehicle"] += 1
+                continue
             spots.append((float(cent[j][0] + x0), float(cent[j][1] + y0), a))
         self.cluttered = len(spots) > self.c["max_spots"]
         if self.cluttered:                                           # grass in a storm: keep the smallest (a thrown
@@ -274,7 +331,7 @@ class ThrowDetector:
 
     @staticmethod
     def _ioa(a, b):
-        """intersection over a's area (a = spot box, b = person box)"""
+        """intersection over a's area (a = spot box, b = person / vehicle box)"""
         ix = max(0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
         iy = max(0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
         return ix * iy / max(1, a[2] * a[3])
@@ -284,7 +341,7 @@ class ThrowDetector:
         """the camera (re)connected: learn the background again before anything counts (called from any thread)"""
         self.rewarm_asked = True
 
-    def feed(self, frame_no: int, t: float, crop, persons=None, colour=None):
+    def feed(self, frame_no: int, t: float, crop, persons=None, colour=None, vehicles=None):
         if not self.ok:
             return []
         if getattr(self, "rewarm_asked", False):
@@ -294,7 +351,7 @@ class ThrowDetector:
         t0 = time.perf_counter()
         self.n += 1
         self.recent.append((frame_no, crop, colour))
-        spots = self._spots(crop, persons or [])
+        spots = self._spots(crop, persons or [], vehicles or [])
         events = []
         if spots is not None:
             events = self._track(frame_no, t, spots)
@@ -625,4 +682,54 @@ if __name__ == "__main__":                                              # python
             evs += det.feed(f, f / 30, img, [])
         assert len(evs) == 1 and evs[0]["dir"] == "in", (perims[0], evs, det.summary())
         assert det.review_image(evs[0]).shape[1] == 6 * det.c["crop_px"]
+    # over the line, not along it (5 Dec 2026): the sliding gate / a vehicle's edge — a fast streak along the line top
+    slide = [(f, 600 + 25 * f, 497 + (4 if f >= 5 else 0)) for f in range(12)]     # wobbles 4 px over the line
+    assert path_test(slide, line, out, {"min_across_px": 0, "min_cross_deg": 0})[0]  # (passed before: a "throw")
+    assert path_test(slide, line, out)[1] == "shallow", path_test(slide, line, out)
+    skim = [(f, 600 + 30 * f, 470 + 5 * f) for f in range(12)]                         # slanting along it: 9°
+    assert path_test(skim, line, out, {"min_across_px": 0, "min_cross_deg": 0})[0]
+    ok, reason, m = path_test(skim, line, out)
+    assert reason == "parallel" and m["cross_deg"] < 10, (reason, m)
+    for p in (arc(), [(f, 300 + 25 * f, 420 + 12 * f) for f in range(10)], out_throw, noisy):   # real arcs: still throws
+        ok, reason, m = path_test(p, line, out)
+        assert ok and m["cross_deg"] >= 25 and m["across_px"] >= 100, (reason, m)
+    vline, vout = [(960, 0), (960, 1080)], (1500, 540)                                  # a wall seen end-on (clip 1)
+    side = [(f, 1150 - 30 * f, 400 - 6 * f + 0.6 * f * f) for f in range(12)]          # thrown in, mostly sideways
+    ok, reason, m = path_test(side, vline, vout)
+    assert ok and m["dir"] == "in" and m["cross_deg"] > 80, (reason, m)
+    assert path_test([(f, 958 + (4 if f >= 5 else 0), 300 + 30 * f) for f in range(12)], vline, vout)[1] == "shallow"   # down the pillar edge
+    # a vehicle driving through the band: its motion is ignored (spots on a vehicle box) — the same as a person's
+    det = ThrowDetector(zone, {"warmup": 20}, camera="test")
+    x0, y0, x1, y1 = det.box
+    base = rng.integers(90, 130, (y1 - y0, x1 - x0)).astype(np.uint8)
+    evs = []
+    for f in range(80):
+        img = base.copy()
+        vx = 200 + 30 * f
+        if f > 30:
+            k = f - 31                                                    # a dark spot on the car, rising + falling
+            cv2.circle(img, (int(vx + 60 - x0), int(420 + (-20 * k + 2.0 * k * k) - y0)), 4, 20, -1)
+        evs += det.feed(f, f / 30, img, [], None, vehicles=[(vx, 300, 160, 400)] if f > 30 else [])
+    assert not evs and det.stats["spots_on_vehicle"] > 0, det.summary()
+    det = ThrowDetector(zone, {"warmup": 20}, camera="test")                # a parked car elsewhere: the throw is found
+    evs = []
+    for f in range(80):
+        img = cv2.add(base, rng.integers(0, 4, base.shape, dtype=np.uint8))
+        if 40 <= f < 59:
+            k = f - 40
+            cv2.circle(img, (int(500 + 22 * k - x0), int(420 + (-20 * k + 2.0 * k * k) - y0)), 4, 20, -1)
+        evs += det.feed(f, f / 30, img, [(1500, 300, 40, 120)], vehicles=[(1600, 350, 250, 300)])
+    assert len(evs) == 1 and evs[0]["dir"] == "in" and not det.stats["spots_on_vehicle"], (evs, det.summary())
+    # the sliding gate on pictures: a dark bar gliding along the line top, its edge wobbling over the line → no throw
+    for before in (True, False):                                              # (before 5 Dec 2026: a "throw")
+        det = ThrowDetector(zone, {"warmup": 20, **({"min_cross_deg": 0, "min_across_px": 0} if before else {})}, camera="test")
+        evs = []
+        for f in range(80):
+            img = cv2.add(base, rng.integers(0, 4, base.shape, dtype=np.uint8))
+            if 30 <= f < 60:
+                gx, gy = 300 + 28 * (f - 30), 536 + (8 if (f // 3) % 2 else 0)
+                cv2.rectangle(img, (gx - x0, gy - y0 - 3), (gx - x0 + 12, gy - y0 + 3), 15, -1)
+            evs += det.feed(f, f / 30, img, [])
+        assert len(evs) == (1 if before else 0), (before, evs, det.summary())
+    assert det.stats["shallow"] + det.stats["parallel"] >= 1, det.summary()
     print("throw self-test ok", det.summary())
