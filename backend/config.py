@@ -234,6 +234,8 @@ IMAGE_RETENTION_DAYS = int(os.environ.get("TRINETRA_IMAGE_RETENTION_DAYS", "30")
 # Detection Log rows (and finished visits) kept this many days (0 = forever): the database stays small on the Jetson —
 # worst case 8 busy cameras ≈ 70 000 rows a day. Alerts are kept forever.
 DETECTION_RETENTION_DAYS = int(os.environ.get("TRINETRA_DETECTION_RETENTION_DAYS", "90"))
+VEHICLE_COUNT_RETENTION_DAYS = int(os.environ.get("TRINETRA_VEHICLE_COUNT_RETENTION_DAYS", "365"))   # Vehicles tab rows
+VEHICLE_COUNT_BADGE = "vehicle-count"                 # the pipeline's counted-crossing pictures (never a detection)
 # Disk guard: under this much free space the oldest day of images is deleted first (never today), at any hour.
 DISK_MIN_FREE_GB = float(os.environ.get("TRINETRA_DISK_MIN_FREE_GB", "15"))
 # Nightly database backup on this device (HH:MM, empty = off) and how many daily copies are kept.

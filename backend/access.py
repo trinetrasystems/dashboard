@@ -102,12 +102,14 @@ PAGE_NEED = {
     "/users.html": "admin", "/alerts.html": ("live",),
     "/admins.html": "support", "/activity.html": "support", "/admin.html": "support", "/deepstream.html": "support",
     "/recordings.html": "support",
+    "/vehicles.html": ("live",),                    # (4 Dec 2026: vehicle counting — as the Live page)
     "/site.html": ("@zones", "@landing", "@liveview", "@health"),     # the switched-on team tools (Settings → Client access)
 }
 PAGE_LABELS = {"/alerts.html": "Alerts", "/": "Live", "/index.html": "Live", "/whitelist.html": "Whitelist", "/logs.html": "Logs & Charts",
                "/visits.html": "Visits", "/users.html": "Users", "/admins.html": "Admin Accounts",
                "/activity.html": "Activity Logs", "/admin.html": "Settings",
-               "/deepstream.html": "DeepStream", "/recordings.html": "Recordings", "/site.html": "Site"}
+               "/deepstream.html": "DeepStream", "/recordings.html": "Recordings", "/site.html": "Site",
+               "/vehicles.html": "Vehicles"}
 # where a signed-in person lands: the first page they may open
 PAGE_ORDER = ["/index.html", "/alerts.html", "/logs.html", "/site.html", "/users.html", "/admin.html"]
 
@@ -340,8 +342,10 @@ class Access:
             return ("@liveview",)
         if path.startswith(("/api/admins", "/api/audit", "/api/admin/")):
             return "support"
-        if path == "/api/detections/export":
+        if path == "/api/detections/export" or path == "/api/vehicles/export":
             return ("export",)
+        if path in ("/api/vehicles/summary", "/api/vehicles/events"):
+            return ("live",) if method == "GET" else "support"
         if path in ("/api/detections", "/api/detections/summary"):
             return ("logs",) if method == "GET" else "support"
         if path in ("/api/sessions/active", "/api/alerts/recent", "/api/alerts", "/api/alerts/live", "/api/home") \

@@ -32,6 +32,10 @@ with nobody near is only logged. Landing / left objects (landing.py, PatchCore, 
 a landing zone hands the landing worker — its OWN process, started here once a memory exists (bank.py) and started
 again if it ever stops — one picture about every LANDING_EVERY_S (the landing tiles' part at full size + the frame at
 960x540 + the people / vehicles in it); the worker's state is shown per camera.
+Vehicle counting (4 Dec 2026, the Vehicles tab): every tracked vehicle (zones.VEHICLE_LABELS) is followed over the
+camera's counting lines (zones.VehicleCounter); a completed crossing → <camera>_vehicle-count_<time>.jpg (960x540: the
+line, its In arrow, the vehicle ringed) + its .json {"type": "count", "line", "direction": in|out, …} in incoming/ —
+the dashboard stores it in its own table (never a detection, never an alert). Vehicles are not perimeter objects.
 Robustness (as the Workplace Analytics pipeline, site-proven): a camera without frames for 10 s is re-created on its own
 (an unreachable RTSP camera is port-checked first, every 60 s), source errors never stop the pipeline, the zones file is
 re-read when it changes, RAM guard 700 MB / temperature 85 °C / disk 5 GB, stall watchdog, clean stop on SIGTERM.
@@ -70,7 +74,8 @@ PERSON_LOOKBACK_S = 60.0                              # a person near the wall u
 LANDING_EVERY_S = 1.0                                 # spec anomaly.check_interval_s
 LANDING_SHM = f"{SHM}/perimeter_landing"
 LANDING_STATE = f"{SHM}/perimeter_landing_state.json"
-SUPPRESS_LABELS = {"car", "motorcycle", "bicycle", "truck", "bus", "train"}   # moving vehicles: never a landed object
+SUPPRESS_LABELS = {"train"} | Z.VEHICLE_LABELS          # moving vehicles: never a landed object (+ a site model's "vehicle")
+COUNT_COL = (255, 220, 0)                                 # BGR: the counting lines (cyan), as the zone editor
 ZONE_COL = {"alert": (40, 40, 220), "watch": (220, 140, 40), "near": (247, 85, 168), "inside": (212, 182, 6), "ignore": (90, 90, 90),
             "band": (21, 204, 250), "landing": (22, 204, 132)}                  # BGR, as the zone editor
 COLORS = {Z.BREACH: (64, 64, 255), Z.OUTSIDE_PERSON: (0, 170, 255), Z.OUTSIDE_OBJECT: (0, 200, 255),
@@ -108,6 +113,26 @@ def draw_zones(img, zone):
     if zone.get("outside"):
         c = P(zone["outside"]); cv2.circle(img, c, 7, (0, 200, 255), -1, cv2.LINE_AA)
         cv2.putText(img, "OUTSIDE", (c[0] + 10, c[1] + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2, cv2.LINE_AA)
+    draw_counts(img, zone)
+
+
+def draw_counts(img, zone, hit=None):
+    """the counting lines with an arrow to their In side; hit = the line name just crossed (drawn thicker)"""
+    h, w = img.shape[:2]
+    P = lambda p: (int(p[0] * w), int(p[1] * h))
+    for c in Z.count_lines(zone):
+        pts = [P(p) for p in c["points"]]
+        cv2.polylines(img, [np.array(pts, np.int32)], False, COUNT_COL, 4 if c["name"] == hit else 2, cv2.LINE_AA)
+        i = (len(pts) - 1) // 2
+        a, b = np.array(pts[i], float), np.array(pts[i + 1], float)
+        m = (a + b) / 2
+        n = np.array([-(b - a)[1], (b - a)[0]]); n = n / (np.linalg.norm(n) or 1) * 28
+        if Z.VehicleCounter._side(((m + n)[0] / w, (m + n)[1] / h), c["points"]) != Z.VehicleCounter._side(c["in"], c["points"]):
+            n = -n
+        cv2.arrowedLine(img, tuple(int(v) for v in m), tuple(int(v) for v in m + n), COUNT_COL, 2, cv2.LINE_AA, tipLength=0.35)
+        tx, ty = tuple(int(v) for v in m + n * 1.25)
+        cv2.putText(img, f"{c['name']} IN", (tx - 20, ty + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(img, f"{c['name']} IN", (tx - 20, ty + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, COUNT_COL, 1, cv2.LINE_AA)
 
 
 class App:
@@ -152,6 +177,8 @@ class App:
         self._wd = (0, 0, time.monotonic())
         os.makedirs(SNAPS, exist_ok=True); os.makedirs(self.incoming, exist_ok=True)
         self.crossing = Z.LineCrossing()
+        self.counter = Z.VehicleCounter()                  # vehicles over the counting lines (the Vehicles tab)
+        self.vcount = collections.Counter()                # (camera, line, in|out) → this run
         self.throws_dir = self.cfg.get("throws_dir") or f"{DATA}/ds/throws"
         self.keep_days = int(self.cfg.get("keep_days", 30) or 0)
         self.throw_cfg = self.cfg.get("throw_cfg") or {}
@@ -682,7 +709,7 @@ class App:
     def frame(self, buf, fm):
         cam = self.cams[self.pad_cam.get(fm.pad_index, fm.pad_index % len(self.cams))]; self.frames += 1; self.fps_cnt[cam] += 1
         zone = self.zones.get(cam) or {}
-        objs, boxes = [], []
+        objs, boxes, counted = [], [], []
         lo = fm.obj_meta_list
         while lo:
             o = pyds.NvDsObjectMeta.cast(lo.data); r = o.rect_params
@@ -698,6 +725,9 @@ class App:
             c = Z.cls(d) if d else None
             if Z.target_of(lab) == "person" and Z.near_wall(((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone):
                 self.near_seen[cam] = time.monotonic()         # a possible thrower near the wall (a throw needs one)
+            if Z.is_vehicle(lab) and zone.get("counts"):
+                for name, way in self.counter.update(cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone, time.monotonic()):
+                    counted.append((name, way, lab, tid, b, float(o.confidence)))
             boxes.append((b, c, lab, o.confidence))
             if d:
                 objs.append({"crossed": False, **d, "label": lab, "cls": c, "track": tid,
@@ -705,6 +735,8 @@ class App:
                              "box": [round(b[0] / MUX_W, 4), round(b[1] / MUX_H, 4), round(b[2] / MUX_W, 4), round(b[3] / MUX_H, 4)]})
             lo = lo.next
         now, wall = time.monotonic(), datetime.now()
+        if counted:
+            self.write_counts(cam, zone, buf, fm, counted, wall)
         if cam in self.throw_q:
             self.feed_throw(cam, buf, fm, boxes, now, wall)
             if cam in self.full_want:                          # a throw was just confirmed: its alert picture's frame
@@ -759,6 +791,52 @@ class App:
             else:
                 self.write_images(cam, objs, due, jpg.tobytes(), wall)
                 self.policy.saved(cam, objs, due, now)
+
+    def write_counts(self, cam, zone, buf, fm, counted, wall: datetime):
+        """one picture + description per counted crossing (the dashboard's Vehicles tab); never skipped for the save
+        policy — a count is a count. The time gets +1 ms per extra crossing of the same frame (unique file names)."""
+        if self.disk_low:
+            for name, way, lab, tid, b, conf in counted:
+                self.vcount[(cam, name, way)] += 1
+                log(f"COUNT {cam}: {lab} (track {tid}) {way.upper()} on {name} (picture skipped: disk low)")
+            return
+        full = self.frame_copy(buf, fm)
+        for k, (name, way, lab, tid, b, conf) in enumerate(counted):
+            self.vcount[(cam, name, way)] += 1
+            log(f"COUNT {cam}: {lab} (track {tid}) {way.upper()} on {name}")
+            w = wall.replace(microsecond=min(999999, wall.microsecond + k * 1000))
+            ts = f"{w.strftime('%Y%m%d-%H%M%S')}-{w.microsecond // 1000:03d}"
+            meta = {"v": 1, "type": "count", "camera": cam, "ts": w.isoformat(timespec="milliseconds"), "line": name,
+                    "direction": way, "label": lab, "track": tid, "conf": round(conf, 3),
+                    "box": [round(b[0] / MUX_W, 4), round(b[1] / MUX_H, 4), round(b[2] / MUX_W, 4), round(b[3] / MUX_H, 4)]}
+            jpg = b""
+            if full is not None:
+                img = cv2.resize(full, (OUT_W, OUT_H), interpolation=cv2.INTER_AREA)
+                draw_counts(img, zone, hit=name)
+                sx, sy = OUT_W / MUX_W, OUT_H / MUX_H
+                p1, p2 = (int(b[0] * sx), int(b[1] * sy)), (int((b[0] + b[2]) * sx), int((b[1] + b[3]) * sy))
+                col = (60, 200, 60) if way == "in" else (40, 140, 255)
+                cv2.rectangle(img, p1, p2, col, 3, cv2.LINE_AA)
+                tag = f"{way.upper()} · {name}"
+                cv2.putText(img, tag, (p1[0], max(16, p1[1] - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4, cv2.LINE_AA)
+                cv2.putText(img, tag, (p1[0], max(16, p1[1] - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2, cv2.LINE_AA)
+                cv2.putText(img, w.strftime("%d %b %Y %H:%M:%S"), (10, OUT_H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
+                ok, enc = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                jpg = enc.tobytes() if ok else b""
+            if not jpg:
+                continue
+            fname = f"{cam}_vehicle-count_{ts}.jpg"
+            try:
+                side = os.path.join(self.incoming, fname[:-4] + ".json")
+                with open(side + ".part", "w") as f:
+                    json.dump(meta, f)
+                os.replace(side + ".part", side)
+                tmp = os.path.join(self.incoming, f".{fname}.part")
+                with open(tmp, "wb") as f:
+                    f.write(jpg)
+                os.replace(tmp, os.path.join(self.incoming, fname))
+            except OSError as e:
+                log("count picture not written:", repr(e))
 
     def write_images(self, cam, objs, classes, jpg: bytes, wall: datetime):
         """one image per class (+ the frame description, written FIRST: the image triggers the dashboard's ingest);
@@ -866,11 +944,13 @@ class App:
                         "fps": self.fps.get(s["name"], 0), "reconnects": self.reconnects[i],
                         "images": {c: n for (cam, c), n in self.counts.items() if cam == s["name"]},
                         "throw_stats": self.throw_stats(s["name"]), "throw_dir": s.get("throw_dir") or "both",
+                        "vehicles": {f"{ln} {way}": n for (cam, ln, way), n in self.vcount.items() if cam == s["name"]},
                         "landing": (land.get(s["name"]) or {"status": "starting" if self.land_proc else
                                     "no memory yet (Recordings → Normal frames, then Build landing memory)"})
                                    if s["name"] in self.land else None}
                        for i, s in enumerate(self.srcs)]
             self.crossing.prune(mono)
+            self.counter.prune(mono)
             self.prune_throws()
             st = {"running": True, "started": self.started, "pid": os.getpid(), "updated": datetime.now().isoformat(timespec="seconds"),
                   "frames": self.frames, "streams": streams, "free_disk_gb": round(gb, 1), "temp_c": temp,

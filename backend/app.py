@@ -496,6 +496,9 @@ def handle_new_file(path: Path):
         return
 
     camera, badge, ts = parsed
+    if badge == config.VEHICLE_COUNT_BADGE:          # a counted vehicle crossing: its own table, never a detection / alert
+        _ingest_vehicle_count(path, camera, ts)
+        return
     session_id, det_type, is_loitering = None, None, False
     breach = None
     closed_presence_alerts = []   # early warnings for presences closed during ingest
@@ -615,6 +618,55 @@ def handle_new_file(path: Path):
         asyncio.run_coroutine_threadsafe(
             fire_loiter_resight(loiter_resight), _main_loop
         )
+
+
+def _ingest_vehicle_count(path: Path, camera: str, ts_utc: datetime):
+    """<camera>_vehicle-count_<time>.jpg + its .json (line, direction, label, track, conf) → vehicle_counts; the picture
+    goes to the archive like every camera image (kept the same days). A picture without a readable description is put
+    aside (dead-letter): a count must name its line and direction."""
+    side, meta = path.with_suffix(".json"), None
+    try:
+        if side.is_file() and side.stat().st_size <= 64_000:
+            meta = json.loads(side.read_text(errors="replace"))
+    except (OSError, ValueError, RecursionError):
+        meta = None
+    line = str((meta or {}).get("line") or "")[:40]
+    way = (meta or {}).get("direction")
+    if not isinstance(meta, dict) or meta.get("type") != "count" or not line or way not in ("in", "out"):
+        Path(config.DEAD_LETTER_DIR).mkdir(parents=True, exist_ok=True)
+        for f in (path, side):
+            try:
+                shutil.move(str(f), Path(config.DEAD_LETTER_DIR) / f.name)
+            except (FileNotFoundError, OSError):
+                pass
+        print(f"[vehicles] no usable description → dead-letter: {path.name}")
+        return
+    local = (ts_utc + (datetime.now() - datetime.utcnow())).isoformat(timespec="milliseconds")
+    try:
+        track = int(meta.get("track")) if meta.get("track") is not None else None
+    except (TypeError, ValueError):
+        track = None
+    try:
+        conf = float(meta.get("conf")) if meta.get("conf") is not None else None
+    except (TypeError, ValueError):
+        conf = None
+    with _db_lock:
+        conn = db()
+        try:
+            with conn:
+                cur = conn.execute("INSERT OR IGNORE INTO vehicle_counts(filename, ts, camera, line, direction, label, track, conf) "
+                                   "VALUES (?,?,?,?,?,?,?,?)", (path.name, local, camera, line, way,
+                                                                 str(meta.get("label") or "")[:40], track, conf))
+        finally:
+            conn.close()
+    Path(config.ARCHIVE_DIR).mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.move(str(path), Path(config.ARCHIVE_DIR) / path.name)
+    except FileNotFoundError:
+        pass
+    side.unlink(missing_ok=True)
+    if cur.rowcount:
+        broadcast_sync({"type": "vehicle", "camera": camera, "line": line, "direction": way, "ts": local, "image": path.name})
 
 
 def _run_alert_rules(path: Path, camera: str, badge: str, ts_utc: datetime):
@@ -1240,9 +1292,14 @@ def _prune_observations():
     stale = [f for f in Path(config.INCOMING_DIR).glob("*.json") if time.time() - f.stat().st_mtime > 3600]
     for f in stale:
         f.unlink(missing_ok=True)
-    if n or d or v or stale:
+    vc = 0
+    if config.VEHICLE_COUNT_RETENTION_DAYS > 0:
+        vcut = (datetime.now() - timedelta(days=config.VEHICLE_COUNT_RETENTION_DAYS)).isoformat(timespec="seconds")
+        vc = _delete_batches("DELETE FROM vehicle_counts WHERE id IN (SELECT id FROM vehicle_counts WHERE ts<? LIMIT {batch})", (vcut,))
+    if n or d or v or stale or vc:
         print(f"[housekeeping] removed: {n} frame observation(s) > 3 days, {d} detection(s) + {v} visit(s) > "
-              f"{config.DETECTION_RETENTION_DAYS} days, {len(stale)} stray frame description(s)")
+              f"{config.DETECTION_RETENTION_DAYS} days, {len(stale)} stray frame description(s), {vc} vehicle count(s) > "
+              f"{config.VEHICLE_COUNT_RETENTION_DAYS} days")
 
 
 async def backup_loop():
@@ -1412,6 +1469,8 @@ async def security_guard(request: Request, call_next):
                 await asyncio.to_thread(audit, request, "pages", "Opened page", access.PAGE_LABELS[path])
             elif method == "GET" and path == "/api/detections/export":
                 await asyncio.to_thread(audit, request, "reports", "Downloaded", "detections CSV")
+            elif method == "GET" and path == "/api/vehicles/export":
+                await asyncio.to_thread(audit, request, "reports", "Downloaded", "vehicle counts CSV")
             elif rule:
                 cat, act, _ = rule
                 await asyncio.to_thread(audit, request, cat, act, getattr(request.state, "audit_target", "") or before)
@@ -2387,6 +2446,126 @@ def api_alert_false_alarm_undo(alert_id: int, request: Request):
         conn.close()
     request.state.audit_target = f"#{alert_id} {row['rule_name'] or row['kind'] or ''} · {row['camera'] or ''}".strip()
     return {"ok": True}
+
+
+# ─── Vehicles tab (4 Dec 2026): counted crossings of the counting lines ───
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _vehicle_filter(from_day: Optional[str], to_day: Optional[str], camera: Optional[str], line: Optional[str],
+                    direction: Optional[str]):
+    """the days (local, both included; default today), camera, line, direction → (where, params, from, to)"""
+    today = datetime.now().date().isoformat()
+    a, b = (from_day or today), (to_day or from_day or today)
+    if not (_DAY_RE.match(a) and _DAY_RE.match(b)):
+        raise HTTPException(400, "days are YYYY-MM-DD")
+    try:
+        da, db_ = datetime.strptime(a, "%Y-%m-%d").date(), datetime.strptime(b, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(400, "not a date")
+    if da > db_:
+        da, db_ = db_, da
+    if (db_ - da).days > 400:
+        raise HTTPException(400, "at most 400 days at once")
+    where, params = ["ts >= ?", "ts < ?"], [da.isoformat(), (db_ + timedelta(days=1)).isoformat()]
+    if camera:
+        where.append("camera = ?"); params.append(camera[:40])
+    if line:
+        where.append("line = ?"); params.append(line[:40])
+    if direction:
+        if direction not in ("in", "out"):
+            raise HTTPException(400, "direction is in or out")
+        where.append("direction = ?"); params.append(direction)
+    return " AND ".join(where), params, da, db_
+
+
+def _counting_lines() -> list:
+    """[(camera, line name)] drawn now (zones), in camera order"""
+    try:
+        zs = ds_control.load_zones()
+        cams = [s["name"] for s in ds_control.load_config()["streams"]]
+    except Exception:
+        return []
+    return [(c, l["name"]) for c in cams + sorted(set(zs) - set(cams)) for l in ((zs.get(c) or {}).get("counts") or [])]
+
+
+@app.get("/api/vehicles/summary")
+def api_vehicles_summary(from_day: Optional[str] = None, to_day: Optional[str] = None, camera: Optional[str] = None,
+                         line: Optional[str] = None):
+    """In / Out per counting line for the days (default today), the totals, and per hour (one day) or per day
+    (camera / line: only that camera / that gate)"""
+    where, params, da, db_ = _vehicle_filter(from_day, to_day, camera, line, None)
+    one_day = da == db_
+    conn = db()
+    try:
+        per_line = conn.execute(f"SELECT camera, line, SUM(direction='in') AS n_in, SUM(direction='out') AS n_out "
+                                f"FROM vehicle_counts WHERE {where} GROUP BY camera, line", params).fetchall()
+        key = "substr(ts, 12, 2)" if one_day else "substr(ts, 1, 10)"
+        per_t = conn.execute(f"SELECT {key} AS k, SUM(direction='in') AS n_in, SUM(direction='out') AS n_out "
+                             f"FROM vehicle_counts WHERE {where} GROUP BY k", params).fetchall()
+        last = conn.execute(f"SELECT MAX(ts) FROM vehicle_counts WHERE {where}", params).fetchone()[0]
+    finally:
+        conn.close()
+    got = {(r["camera"], r["line"]): (r["n_in"] or 0, r["n_out"] or 0) for r in per_line}
+    drawn = [(c, l) for c, l in _counting_lines() if (not camera or c == camera) and (not line or l == line[:40])]
+    lines = [{"camera": c, "line": l, "in": got.get((c, l), (0, 0))[0], "out": got.get((c, l), (0, 0))[1], "drawn": True}
+             for c, l in drawn]
+    lines += [{"camera": c, "line": l, "in": i, "out": o, "drawn": False} for (c, l), (i, o) in sorted(got.items())
+              if (c, l) not in drawn]                 # a line removed since: its counts still show
+    t = {r["k"]: (r["n_in"] or 0, r["n_out"] or 0) for r in per_t}
+    if one_day:
+        buckets = [{"label": f"{h:02d}", "in": t.get(f"{h:02d}", (0, 0))[0], "out": t.get(f"{h:02d}", (0, 0))[1]} for h in range(24)]
+    else:
+        days = [(da + timedelta(days=i)).isoformat() for i in range((db_ - da).days + 1)]
+        buckets = [{"label": d, "in": t.get(d, (0, 0))[0], "out": t.get(d, (0, 0))[1]} for d in days]
+    return {"from": da.isoformat(), "to": db_.isoformat(), "bucket": "hour" if one_day else "day", "buckets": buckets,
+            "lines": lines, "total": {"in": sum(x["in"] for x in lines), "out": sum(x["out"] for x in lines)},
+            "cameras": sorted({c for c, _ in _counting_lines()}), "last": last}
+
+
+@app.get("/api/vehicles/events")
+def api_vehicles_events(from_day: Optional[str] = None, to_day: Optional[str] = None, camera: Optional[str] = None,
+                        line: Optional[str] = None, direction: Optional[str] = None, offset: int = 0, limit: int = 20):
+    """the counted crossings, newest first, one page (offset / limit ≤ 200)"""
+    where, params, _, _ = _vehicle_filter(from_day, to_day, camera, line, direction)
+    offset, limit = max(0, min(int(offset), 10_000_000)), max(1, min(int(limit), 200))
+    conn = db()
+    try:
+        total = conn.execute(f"SELECT COUNT(*) FROM vehicle_counts WHERE {where}", params).fetchone()[0]
+        rows = conn.execute(f"SELECT id, ts, camera, line, direction, label, filename FROM vehicle_counts WHERE {where} "
+                            "ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?", params + [limit, offset]).fetchall()
+    finally:
+        conn.close()
+    arch = Path(config.ARCHIVE_DIR)
+    return {"total": total, "rows": [{"id": r["id"], "ts": r["ts"], "camera": r["camera"], "line": r["line"],
+                                       "direction": r["direction"], "label": r["label"],
+                                       "image": r["filename"] if (arch / r["filename"]).is_file() else None} for r in rows]}
+
+
+def _csv_cell(v):
+    s = "" if v is None else str(v)
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s   # never a formula in a spreadsheet
+
+
+@app.get("/api/vehicles/export")
+def api_vehicles_export(from_day: Optional[str] = None, to_day: Optional[str] = None, camera: Optional[str] = None,
+                        line: Optional[str] = None, direction: Optional[str] = None):
+    where, params, da, db_ = _vehicle_filter(from_day, to_day, camera, line, direction)
+    conn = db()
+    try:
+        rows = conn.execute(f"SELECT ts, camera, line, direction, label, track, conf, filename FROM vehicle_counts "
+                            f"WHERE {where} ORDER BY ts", params).fetchall()
+    finally:
+        conn.close()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["time", "camera", "counting line", "direction", "vehicle", "track", "confidence", "picture"])
+    for r in rows:
+        w.writerow([_csv_cell(x) for x in (r["ts"].replace("T", " "), r["camera"], r["line"], r["direction"].upper(),
+                                           r["label"], r["track"], r["conf"], r["filename"])])
+    fname = f"trinetra-vehicles-{da:%Y%m%d}-{db_:%Y%m%d}.csv"
+    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
 # ─── regions for the client (Alerts page → Regions): the cameras' pictures + zones, never the stream addresses ───

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Perimeter Security · Vehicles</title>
+<link rel="icon" type="image/png" href="img/favicon-32.png">
+<link rel="stylesheet" href="css/fonts.css">
+<link rel="stylesheet" href="css/wa.css">
+<link rel="stylesheet" href="css/alerts.css">
+<link rel="stylesheet" href="css/vehicles.css">
+</head>
+<body>
+
+<div class="app">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+  <main class="main">
+    <header class="page-head">
+      <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open menu" data-icon="menu"></button>
+      <div class="page-title-wrap">
+        <h1 class="page-title">Vehicles</h1>
+        <div class="page-sub">Vehicles coming in and going out</div>
+      </div>
+      <div class="head-controls">
+        <label class="date-pill" id="date-pill" title="Pick a day">
+          <span data-icon="calendar"></span>
+          <span id="date-label">Today</span>
+          <span data-icon="chevron-down" class="dim"></span>
+          <input type="date" id="date-input" aria-label="Pick a day">
+        </label>
+        <div class="seg" id="range-seg" role="tablist">
+          <button data-range="today" class="active">Today</button>
+          <button data-range="week" title="Last 7 days">Week</button>
+          <button data-range="month" title="Last 30 days">Month</button>
+          <button data-range="custom">Custom</button>
+        </div>
+        <button class="icon-btn" id="theme-btn" aria-label="Toggle theme" data-icon="moon"></button>
+      </div>
+      <div class="popover" id="custom-pop" hidden>
+        <div class="pop-row">
+          <label>From <input type="date" id="custom-from"></label>
+          <label>To <input type="date" id="custom-to"></label>
+        </div>
+        <div class="pop-actions">
+          <button class="btn ghost" id="custom-cancel">Cancel</button>
+          <button class="btn primary" id="custom-apply">Apply</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- the numbers that matter, big -->
+    <div class="vh-big">
+      <div class="vh-num in"><div class="vh-num-icon" data-icon="arrow-down"></div><div>
+        <div class="vh-num-label">Came in</div><div class="vh-num-value" id="k-in">—</div><div class="vh-num-note" id="k-in-note">today</div></div></div>
+      <div class="vh-num out"><div class="vh-num-icon" data-icon="arrow-up"></div><div>
+        <div class="vh-num-label">Went out</div><div class="vh-num-value" id="k-out">—</div><div class="vh-num-note" id="k-out-note">today</div></div></div>
+      <div class="vh-num last"><div class="vh-num-icon" data-icon="clock"></div><div>
+        <div class="vh-num-label">Last vehicle</div><div class="vh-num-value small" id="k-last">—</div><div class="vh-num-note" id="k-last-note"></div></div></div>
+    </div>
+
+    <!-- one card per gate: only shown when there is more than one gate -->
+    <div class="vh-gates" id="vh-gates" hidden></div>
+
+    <section class="card">
+      <div class="card-head"><div><h2 class="card-title" id="chart-title">Vehicles per hour</h2>
+        <div class="card-sub" id="chart-sub"></div></div>
+        <div class="vh-legend"><span><i class="sw-in"></i>Came in</span><span><i class="sw-out"></i>Went out</span></div></div>
+      <div class="vh-chart" id="vh-chart" role="img" aria-label="Vehicles per hour">—</div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><div><h2 class="card-title">Recent vehicles</h2>
+        <div class="card-sub">newest first · tap a photo to see it big</div></div>
+        <div class="vh-filters">
+          <div class="seg" id="f-dir" role="tablist" aria-label="Show">
+            <button data-dir="" class="active">All</button>
+            <button data-dir="in">Came in</button>
+            <button data-dir="out">Went out</button>
+          </div>
+          <select id="f-gate" aria-label="Gate" hidden></select>
+          <button class="btn sm" id="export-btn" hidden title="Download this list (opens in Excel)"><span data-icon="download"></span>Download</button>
+        </div></div>
+      <div class="vh-list" id="vh-list"><div class="vh-empty">loading…</div></div>
+      <div class="pager" id="log-pager"></div>
+    </section>
+
+    <p class="vh-help muted" id="vh-help" hidden>Trinetra team: counting lines are drawn on DeepStream → Perimeter zones →
+      Counting line (crossing towards the arrow = Came in). Parked vehicles are never counted. Only you see this note.</p>
+  </main>
+</div>
+
+<!-- ─── photo ─── -->
+<div class="modal-backdrop" id="snap-modal" hidden>
+  <div class="modal wide snap-modal">
+    <div class="card-head"><h2 class="card-title" id="snap-title">Vehicle</h2>
+      <button type="button" class="icon-btn" id="snap-close" aria-label="Close" data-icon="x"></button></div>
+    <div class="snap-sub" id="snap-sub"></div>
+    <img id="snap-img" alt="Vehicle photo">
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="js/shell.js"></script>
+<script src="js/api.js"></script>
+<script src="js/vehicles.js"></script>
+</body>
+</html>

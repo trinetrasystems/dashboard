@@ -613,8 +613,17 @@ def write_run_configs(cfg: dict, streams: list, model: dict, plan: dict):
            "keep_days": config.IMAGE_RETENTION_DAYS,                     # 0 or less: kept forever (as the images)
            "mode": {"night_saturation_max": cfg["night_saturation_max"], "hysteresis_s": cfg["mode_hysteresis_s"]}}
     write_atomic(RUN / "config_run.json", json.dumps(run, indent=1))
-    write_atomic(RUN / "pgie_run.txt", pgie_text(model, plan["file"], len(streams), cfg["threshold"], cfg.get("classes"),
+    write_atomic(RUN / "pgie_run.txt", pgie_text(model, plan["file"], len(streams), cfg["threshold"], reported_classes(cfg, model),
                                                        cfg.get("detect_every", 1)))
+
+
+def reported_classes(cfg: dict, model: dict) -> list:
+    """the classes nvinfer keeps: the chosen ones + always the model's vehicle classes (4 Dec 2026: the Vehicles tab counts
+    them on the counting lines; they are never perimeter objects — zones.describe); [] = every class"""
+    keep = list(cfg.get("classes") or [])
+    if not keep:
+        return []
+    return keep + [l for l in model["labels"] if Z.is_vehicle(l) and l not in keep]
 
 
 def wait_ready(job: Job, n: int):
@@ -1079,9 +1088,12 @@ def api_zone(cam: str):
 
 
 @router.put("/api/ds/zones/{cam}")
-async def api_zone_save(cam: str, request: Request, team: bool = True):
-    """team = the DeepStream page; the client's editor (Alerts → Regions, team=False) keeps the team's near / band /
-    landing regions as they are"""
+async def api_zone_save(cam: str, request: Request):
+    """the Trinetra team (DeepStream page) saves the zone as drawn; anyone else (the client's editor, Alerts → Regions)
+    keeps the team's near / band / landing regions and the counting lines as they are. Decided by who is signed in,
+    never by the request (4 Dec 2026: the old ?team= flag defaulted to the team's way)"""
+    ident = getattr(request.state, "ident", None) or {}
+    team = ident.get("role") == "support"
     if cam not in {s["name"] for s in load_config()["streams"]}:
         raise HTTPException(404, "No such camera")
     z = load_zones()

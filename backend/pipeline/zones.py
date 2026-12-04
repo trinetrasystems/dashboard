@@ -16,8 +16,11 @@ All points are fractions of the frame (0..1, x right, y down), so they hold for 
                  {"name": "Band 1",   "kind": "band",   "points": [...]},           # throw band: the strip along the wall
                                                                                     # top watched for thrown objects (motion,
                                                                                     # every frame); needs the perimeter line
-                 {"name": "Landing 1","kind": "landing","points": [...]}]}          # landing zone: the ground inside where a
+                 {"name": "Landing 1","kind": "landing","points": [...]}],          # landing zone: the ground inside where a
                                                                                     # thrown / left object is looked for
+     "counts": [{"name": "Main gate", "points": [[x, y], [x, y]], "in": [x, y]}]}   # vehicle counting lines (4 Dec 2026):
+                                                                                    # a vehicle crossing one towards the "in"
+                                                                                    # point's side = In, the other way = Out
 (PERIMETER_THROW_DETECTION_SPEC: wall_top_line / fence_crossing_line = "line", inside_side_point = the side opposite
 "outside", wall_top_band = a band region, near_wall_zone = a near region, landing_zone = a landing region.)
 Band and landing regions are drawn by the Trinetra team only (DeepStream page) and are not person / object regions:
@@ -35,6 +38,9 @@ describe(): the foot point of a box (bottom centre — where the object stands) 
     nothing of the above (inside, no region)  → None
 cls(): the class written into the image file name (what the Logs / Visits pages show):
     Boundry-object (a person on the perimeter line) > outside-person / outside-object > zone-person / zone-object (a watch region)
+Vehicles (4 Dec 2026, the Vehicles tab): a vehicle label (VEHICLE_LABELS — the COCO ones or a site model's "vehicle") is
+never a perimeter object: no outside / near / breach meaning (a parked car outside the wall is not an unattended object);
+only a watch region (custom rules) reports it. Vehicles are counted on the counting lines (VehicleCounter).
 A model trained on the perimeter classes themselves (label Boundry-object / outside-person / outside-object) keeps its
 meaning (alert / outside), and the drawn regions are still added.
 """
@@ -47,6 +53,8 @@ ZONE_PERSON = "zone-person"
 ZONE_OBJECT = "zone-object"
 PERIMETER_CLASSES = {BREACH.lower(), OUTSIDE_PERSON, OUTSIDE_OBJECT}
 PERSON_LABELS = {"person", "people", "pedestrian", "human", "outside-person"}
+VEHICLE_LABELS = {"vehicle", "car", "motorcycle", "motorbike", "bicycle", "bus", "truck", "van", "auto", "scooter"}
+MAX_COUNTS = 4                                        # counting lines per camera
 KINDS = ("alert", "watch", "near", "inside", "ignore", "band", "landing")
 DETECTION_KINDS = ("band", "landing")                 # for the throw / landing detection, not for person / object rules
 TEAM_KINDS = ("near", "inside", "band", "landing")              # drawn on the DeepStream page only (the client's editor keeps them)
@@ -189,6 +197,10 @@ def target_of(label: str) -> str:
     return "person" if (label or "").strip().lower() in PERSON_LABELS else "object"
 
 
+def is_vehicle(label: str) -> bool:
+    return (label or "").strip().lower() in VEHICLE_LABELS
+
+
 def box_on_line(box, line) -> bool:
     """box = (left, top, width, height) as fractions of the frame: the perimeter line runs through it (a point of the
     line inside the box, or a line segment crossing one of its sides)"""
@@ -209,6 +221,9 @@ def describe(label: str, box, zone, frame_w: float, frame_h: float):
     if any(in_polygon(foot, r["points"]) for r in regions(zone, "ignore")):
         return None
     lab = (label or "").strip().lower()
+    if lab in VEHICLE_LABELS:                         # a vehicle: only a watch region (custom rules) reports it
+        names = [r["name"] for r in regions(zone, "watch") if in_polygon(foot, r["points"])]
+        return {"kind": "object", "regions": names, "alert": False, "outside": False, "near": False} if names else None
     names, alert, near = [], lab == BREACH.lower(), False
     for r in regions(zone):
         if r["kind"] in ("ignore", "alert", "inside") or r["kind"] in DETECTION_KINDS:
@@ -266,6 +281,140 @@ class LineCrossing:
 
     def prune(self, now: float):
         for k in [k for k, v in self.t.items() if now - v[3] > self.forget_s]:
+            del self.t[k]
+
+
+def count_lines(zone) -> list:
+    """the camera's usable counting lines (2+ points and an In side)"""
+    return [c for c in ((zone or {}).get("counts") or []) if len(c.get("points") or []) >= 2 and c.get("in")]
+
+
+def _dist_to_line(p, line) -> float:
+    """distance from p to the polyline, in frame heights (x scaled by ASPECT, so it is the same in every direction)"""
+    best = None
+    for i in range(len(line) - 1):
+        a, b = _pt(line[i]), _pt(line[i + 1])
+        ax, ay, bx, by, px, py = a[0] * ASPECT, a[1], b[0] * ASPECT, b[1], p[0] * ASPECT, p[1]
+        dx, dy = bx - ax, by - ay
+        L = dx * dx + dy * dy
+        t = 0.0 if L == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L))
+        d = ((px - ax - t * dx) ** 2 + (py - ay - t * dy) ** 2) ** 0.5
+        best = d if best is None else min(best, d)
+    return best if best is not None else 1e9
+
+
+def _line_length(line) -> float:
+    return sum((((_pt(line[i + 1])[0] - _pt(line[i])[0]) * ASPECT) ** 2 + (_pt(line[i + 1])[1] - _pt(line[i])[1]) ** 2) ** 0.5
+               for i in range(len(line) - 1))
+
+
+def _extended(line, margin: float) -> list:
+    """the polyline with its two end segments made `margin` (frame heights) longer: a vehicle whose box point passes
+    just beside a drawn end still crosses"""
+    pts = [list(_pt(p)) for p in line]
+    for i, j in ((0, 1), (-1, -2)):
+        a, b = pts[i], pts[j]
+        dx, dy = (a[0] - b[0]) * ASPECT, a[1] - b[1]
+        L = (dx * dx + dy * dy) ** 0.5
+        if L > 0:
+            pts[i] = [a[0] + dx / L * margin / ASPECT, a[1] + dy / L * margin]
+    return pts
+
+
+def crosses_line(p, q, line, margin: float = 0.0) -> bool:
+    """the straight path p → q passes through the (extended) polyline"""
+    ext = _extended(line, margin)
+    return any(_segments_cross(_pt(p), _pt(q), ext[i], ext[i + 1]) for i in range(len(ext) - 1))
+
+
+class VehicleCounter:
+    """Vehicle counting (4 Dec 2026, the Vehicles tab): a tracked vehicle's box point (bottom centre: where it stands)
+    is followed per counting line. A side is CONFIRMED after `need` observations in a row on it, more than `dead` frame
+    heights from the line (a box wobbling on the line never counts); the NEW side needs 2 x `dead` (a bumper poking over
+the line and backing off is no crossing). When the confirmed side changes, the path from the
+    last point on the old side to the first point on the new side must pass THROUGH the drawn line (± `margin` at its
+    ends) — a vehicle going around the end of a short line does not count. Towards the line's In side = "in", else
+    "out"; each track counts at most once per line and direction (a vehicle wobbling back and forth on the line is one
+    vehicle). A track first seen already past the line has no old side: no count. The tracker can give a vehicle a new
+    id right at the line: a new track appearing within `relink_r` of a track lost less than `relink_s` ago takes over
+    its state. Tracks not seen for `forget_s` are dropped (memory bounded)."""
+
+    def __init__(self, need: int = 3, dead: float = 0.012, margin: float = 0.03, forget_s: float = 10.0,
+                 relink_s: float = 1.5, relink_r: float = 0.06):
+        self.need, self.dead, self.margin, self.forget_s = need, dead, margin, forget_s
+        self.relink_s, self.relink_r = relink_s, relink_r
+        self.t = {}                     # (camera, line name, track) → state dict
+
+    @staticmethod
+    def _side(p, line) -> int:
+        s = _extended_side(p, line)
+        return 1 if s > 0 else (-1 if s < 0 else 0)
+
+    def _relink(self, cam, name, track, foot, now):
+        best, key = None, None
+        for k, st in self.t.items():
+            if k[0] != cam or k[1] != name or k[2] == track or st["last"] is None:
+                continue
+            if 0.25 <= now - st["t"] <= self.relink_s:
+                d = (((st["last"][0] - foot[0]) * ASPECT) ** 2 + (st["last"][1] - foot[1]) ** 2) ** 0.5
+                if d <= self.relink_r and (best is None or d < best):
+                    best, key = d, k
+        if key is None:
+            return None
+        st = self.t.pop(key)
+        st["relinked"] = st.get("relinked", 0) + 1
+        return st
+
+    def update(self, cam: str, track, foot, zone, now: float) -> list:
+        """foot = (x, y) fractions of the frame → [(line name, "in" | "out"), …] completed on this observation"""
+        lines = count_lines(zone)
+        if track is None or not lines:
+            return []
+        out = []
+        ign = ignored(foot, zone)
+        for c in lines:
+            name, line = c["name"], c["points"]
+            k = (cam, name, track)
+            st = self.t.get(k)
+            if st is None:
+                st = self._relink(cam, name, track, foot, now) or \
+                    {"side": 0, "cand": 0, "run": 0, "conf_pt": None, "new_pt": None, "done": set(), "last": None}
+                self.t[k] = st
+            st["t"], st["last"] = now, foot
+            if ign:                                   # a no-detection region: nothing counts there (the run starts again)
+                st["cand"], st["run"], st["new_pt"] = 0, 0, None
+                continue
+            if _dist_to_line(foot, line) < self.dead:
+                continue                              # on the line: no side
+            s = self._side(foot, line)
+            if s == 0:
+                continue
+            if st["side"] == 0:                       # no confirmed side yet: the first `need` in a row confirm it
+                st["run"] = st["run"] + 1 if s == st["cand"] else 1
+                st["cand"] = s
+                if st["run"] >= self.need:
+                    st["side"], st["conf_pt"], st["cand"], st["run"] = s, foot, 0, 0
+                continue
+            if s == st["side"]:                       # still / back on the confirmed side
+                st["conf_pt"], st["cand"], st["run"], st["new_pt"] = foot, 0, 0, None
+                continue
+            if _dist_to_line(foot, line) < 2 * self.dead:
+                continue                              # only just past the line: not yet evidence of a crossing
+            if s != st["cand"]:
+                st["cand"], st["run"], st["new_pt"] = s, 0, foot
+            st["run"] += 1
+            if st["run"] < self.need:
+                continue
+            through = crosses_line(st["conf_pt"], st["new_pt"] or foot, line, self.margin)
+            way = "in" if s == self._side(_pt(c["in"]), line) else "out"
+            if through and way not in st["done"]:
+                st["done"].add(way)
+                out.append((name, way))
+            st["side"], st["conf_pt"], st["cand"], st["run"], st["new_pt"] = s, foot, 0, 0, None
+        return out
+
+    def prune(self, now: float):
+        for k in [k for k, v in self.t.items() if now - v["t"] > self.forget_s]:
             del self.t[k]
 
 
@@ -362,15 +511,39 @@ def clean(zone) -> dict:
             if not line_meets(r["points"], line):
                 raise ValueError(f"throw band {r['name']}: the perimeter line must run through the band (the band is the "
                                  "strip just above and below the wall top)")
-    return {"line": line, "outside": out, "regions": rs}
+    raw_c = zone.get("counts") or []
+    if not isinstance(raw_c, list) or len(raw_c) > MAX_COUNTS:
+        raise ValueError(f"at most {MAX_COUNTS} counting lines per camera")
+    counts, cseen = [], set()
+    for c in raw_c:
+        if not isinstance(c, dict):
+            raise ValueError("a counting line is {name, points, in}")
+        name = str(c.get("name", "")).strip()
+        if not NAME_RE.match(name):
+            raise ValueError(f"counting line name “{name[:40]}”: 1–40 letters, numbers, spaces, dots, dashes")
+        if name.lower() in cseen:
+            raise ValueError(f"two counting lines are named {name}")
+        cseen.add(name.lower())
+        pts = [pt(p) for p in c.get("points") or []]
+        if not 2 <= len(pts) <= 10:
+            raise ValueError(f"counting line {name}: 2–10 points")
+        if _line_length(pts) < 0.03:
+            raise ValueError(f"counting line {name} is too short — draw it across the whole road / gate")
+        if not c.get("in"):
+            raise ValueError(f"counting line {name}: click the In side")
+        inn = pt(c["in"])
+        if VehicleCounter._side(inn, pts) == 0 or _dist_to_line(inn, pts) < 0.005:
+            raise ValueError(f"counting line {name}: the In point must be beside the line, not on it")
+        counts.append({"name": name, "points": pts, "in": inn})
+    return {"line": line, "outside": out, "regions": rs, "counts": counts}
 
 
 def keep_team_regions(new: dict, old: dict) -> dict:
-    """a zone saved from the client's editor (Alerts → Regions): the team's regions (near / band / landing) stay as they
-    were — the client can neither add nor remove them"""
+    """a zone saved from the client's editor (Alerts → Regions): the team's regions (near / band / landing) and the
+    counting lines stay as they were — the client can neither add nor remove them"""
     mine = [r for r in (new.get("regions") or []) if isinstance(r, dict) and r.get("kind") not in TEAM_KINDS]
     team = [r for r in regions(old or {}) if r["kind"] in TEAM_KINDS]
-    return {**new, "regions": mine + team}
+    return {**new, "regions": mine + team, "counts": list((old or {}).get("counts") or [])}
 
 
 if __name__ == "__main__":                            # python3 zones.py: self-test (used by the install check)
@@ -382,7 +555,8 @@ if __name__ == "__main__":                            # python3 zones.py: self-t
     got = [classify("person", box(500, 300), z, 1000, 1000), classify("car", box(500, 300), z, 1000, 1000),
            classify("person", box(500, 800), z, 1000, 1000), classify("person", box(500, 520), z, 1000, 1000),
            classify("person", box(900, 800), z, 1000, 1000), classify("car", box(500, 520), z, 1000, 1000)]
-    want = [OUTSIDE_PERSON, OUTSIDE_OBJECT, None, BREACH, ZONE_PERSON, None]    # a person on the line = breach, a car not
+    want = [OUTSIDE_PERSON, None, None, BREACH, ZONE_PERSON, None]    # a person on the line = breach; a car is never a perimeter
+                                                                      # object (4 Dec 2026: vehicles are counted, not alerted)
     assert got == want, got
     assert describe("person", box(500, 520), z, 1000, 1000)["regions"] == [CROSSED_REGION]
     old = {"line": [[0, 0.5], [1, 0.5]], "outside": [0.5, 0.2], "alert": [[[0, 0.7], [1, 0.7], [1, 1], [0, 1]]]}

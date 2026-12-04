@@ -60,3 +60,19 @@ CREATE TABLE IF NOT EXISTS whitelist (
 
 -- NOTE: Loitering/gap/exit-camera settings now live in .env (TRINETRA_LOITER_MINUTES etc.)
 -- No `config` table needed. Restart the server after editing .env.
+
+-- Vehicle counting (4 Dec 2026, the Vehicles tab): one row per vehicle crossing a counting line (the pipeline's
+-- <camera>_vehicle-count_<time>.jpg + .json). ts = LOCAL time of the crossing (the day / hour the page shows).
+CREATE TABLE IF NOT EXISTS vehicle_counts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename    TEXT NOT NULL UNIQUE,
+    ts          TEXT NOT NULL,
+    camera      TEXT NOT NULL,
+    line        TEXT NOT NULL,
+    direction   TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+    label       TEXT,
+    track       INTEGER,
+    conf        REAL
+);
+CREATE INDEX IF NOT EXISTS idx_vc_ts       ON vehicle_counts(ts);
+CREATE INDEX IF NOT EXISTS idx_vc_cam_line ON vehicle_counts(camera, line, ts);

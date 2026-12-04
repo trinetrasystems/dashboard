@@ -8,11 +8,13 @@
  * (landing zone: the ground — inside or outside the wall — where a thrown / left object is looked for; its side comes
  * from the perimeter line and the OUTSIDE point). The client's editor shows those three
  * but cannot change them (the server keeps them as they are).
+ * Counting lines (4 Dec 2026, team only; the Vehicles tab): a line across a road / gate + a click on its In side — a
+ * vehicle crossing it towards that side is counted In, the other way Out (zones.VehicleCounter). Up to 4 per camera.
  * Points are fractions of the frame; the outside-side rule is the same as backend/pipeline/zones.py.
  * ──────────────────────────────────────────────────────────────────────────── */
 function ZoneEditor(root, opts) {
   const COL = { line: '#f59e0b', alert: '#ef4444', watch: '#3b82f6', ignore: '#8a8f99', draft: '#14b8a6',
-                near: '#a855f7', inside: '#06b6d4', band: '#facc15', landing: '#84cc16' };
+                near: '#a855f7', inside: '#06b6d4', band: '#facc15', landing: '#84cc16', count: '#00dcff' };
   const KIND = { alert: 'Old no-go area (no longer used)', watch: 'Watch region', ignore: 'No-detection region', near: 'Outside region', inside: 'Inside region',
                  band: 'Throw band', landing: 'Landing zone' };
   const SHORT = { alert: 'old no-go area — not used, removed on save', watch: 'watch', ignore: 'no detection', near: 'outside region', inside: 'inside region', band: 'throw band', landing: 'landing zone' };
@@ -27,10 +29,12 @@ function ZoneEditor(root, opts) {
     landing: '<b>Landing zone</b> (only if needed: ground the outside / inside regions do not cover) — the ground where something thrown or left would lie (up to 4, inside and / or outside). The landing memory finds ANY new thing there — also what the detector has no name for (a packet, a bottle): right after a throw it says where the object landed; still there after the set time = <b>Unattended object</b>. Then collect its pictures on the Landing memory tab. Leave out moving things (trees, a busy path).',
     outside: '<b>Outside side</b> (only if no outside region is drawn) — click once anywhere outside the wall.',
     ignore: '<b>No-detection region</b> (only if needed) — stops false alerts from a place you do not watch: a road, a neighbour\'s plot, a moving tree. Nothing there ever alerts — no person or object, no person on the line, no throw, no landing / left object. Click its corners, close it, name it.',
+    count: '<b>Counting line</b> (Vehicles tab) — a line across the road or the gate where vehicles pass. Click its two ends (more points for a bend); <b>double-click</b> or <b>Enter</b> to finish. Then <b>click the In side</b>: a vehicle crossing the line towards that side counts <b>In</b>, the other way <b>Out</b>. Draw it where every vehicle passes fully in view, not at the picture\'s edge; parked vehicles are never counted.',
+    countIn: '<b>Counting line — In side</b>: click once on the side vehicles go TO when they come <b>in</b>.',
     watch: '<b>Watch region</b> (rarely needed) — a special place for a custom rule (Alerts → Alert settings → Custom rules, Trinetra team), e.g. “a vehicle at the gate for 30 min”. On its own it does nothing. Click its corners, close it, name it.',
   };
-  const S = { cam: null, zone: null, draft: null, tool: null, hist: [], dirty: false, hover: null };
-  const empty = () => ({ line: [], outside: null, regions: [] });
+  const S = { cam: null, zone: null, draft: null, tool: null, hist: [], dirty: false, hover: null, countPts: null };
+  const empty = () => ({ line: [], outside: null, regions: [], counts: [] });
   const id = (x) => root.querySelector(`[data-ze="${x}"]`);
 
   root.innerHTML = `
@@ -46,6 +50,7 @@ function ZoneEditor(root, opts) {
       <div class="seg zone-tools zone-more" data-ze="tools2" title="Only if needed">
         <button data-tool="ignore" title="Only if needed: nothing there ever alerts">No-detection</button>
         <button data-tool="watch" title="Rarely: a place for a custom rule">Watch</button>
+        ${team ? '<button data-tool="count" title="Vehicles tab: count vehicles In / Out over a line">Counting line</button>' : ''}
       </div>
       <button class="btn sm" data-ze="undo" title="Remove the last point (Ctrl+Z)">Undo</button>
       <button class="btn sm danger-ghost" data-ze="clear">Clear all</button>
@@ -71,6 +76,7 @@ function ZoneEditor(root, opts) {
           <div><span class="sw" style="background:${COL.band}"></span><b>4 Throw band</b> → Person throws something over the wall</div>
           <div><span class="sw" style="background:${COL.ignore}"></span><b>No-detection</b> (if needed) → nothing there alerts</div>
           <div><span class="sw" style="background:${COL.watch}"></span><b>Watch</b> (rarely) → only for a custom rule</div>
+          <div><span class="sw" style="background:${COL.count}"></span><b>Counting line</b> → Vehicles tab: In (towards the arrow) / Out</div>
           <div>Inside the wall with no region: people are not reported (they belong there).</div>
         </div>
       </div>
@@ -176,6 +182,16 @@ function ZoneEditor(root, opts) {
     } else if (z.line.length === 1) dots(z.line, COL.line);
     if (z.outside) { const [x, y] = P(z.outside); ctx.beginPath(); ctx.arc(x, y, 7 * r, 0, 7); ctx.fillStyle = COL.line; ctx.fill();
                      label('OUTSIDE', [z.outside[0], Math.max(0.03, z.outside[1] - 0.05)], COL.line); }
+    (z.counts || []).forEach(c => {
+      poly(c.points, null, COL.count, false); dots(c.points, COL.count);
+      const i = Math.floor((c.points.length - 1) / 2), a = c.points[i], b = c.points[i + 1], m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const dxp = (b[0] - a[0]) * W, dyp = (b[1] - a[1]) * H, L = Math.hypot(dxp, dyp) || 1;
+      let n = [-dyp / L * 40 * r, dxp / L * 40 * r];
+      if (Math.sign(sideOf([m[0] + n[0] / W, m[1] + n[1] / H], closestSeg(c.in, c.points))) !== Math.sign(sideOf(c.in, closestSeg(c.in, c.points)))) n = [-n[0], -n[1]];
+      const [mx, my] = P(m); arrow(ctx, mx, my, mx + n[0], my + n[1], COL.count, r);
+      label(`${c.name} · IN`, [m[0] + n[0] * 1.6 / W, m[1] + n[1] * 1.6 / H], COL.count);
+    });
+    if (S.countPts) { poly(S.countPts, null, COL.count, false, [6, 4]); dots(S.countPts, COL.count); }
     if (S.draft && S.draft.pts.length) {
       const pts = S.hover ? [...S.draft.pts, S.hover] : S.draft.pts;
       poly(pts, null, COL.draft, false, [6, 4]); dots(S.draft.pts, COL.draft);
@@ -201,6 +217,13 @@ function ZoneEditor(root, opts) {
       · ${SHORT[rg.kind] || rg.kind} · ${rg.points.length} corners${locked ? ' · <span class="muted">set by Trinetra</span>' : ''}
       ${['near', 'inside'].includes(rg.kind) ? `<label class="zone-ground" title="Also watch the ground here for objects (landing memory)"><input type="checkbox" data-zground="${i}"${rg.ground ? ' checked' : ''}${locked ? ' disabled' : ''}> ground</label>` : ''}</span>
       ${locked ? '' : `<button class="btn sm danger-ghost" data-zdel="r:${i}" title="Delete">✕</button>`}</div>`);
+    });
+    (z.counts || []).forEach((c, i) => {
+      rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.count}"></span>
+      ${team ? `<button class="link-btn" data-zcren="${i}" title="Rename">${escapeHtml(c.name)}</button>` : `<b>${escapeHtml(c.name)}</b>`}
+      · counting line · ${c.points.length} points${team ? '' : ' · <span class="muted">set by Trinetra</span>'}</span>
+      ${team ? `<span><button class="btn sm" data-zcflip="${i}" title="Swap In and Out">⇄ In / Out</button>
+      <button class="btn sm danger-ghost" data-zdel="c:${i}" title="Delete">✕</button></span>` : ''}</div>`);
     });
     const tl = groundTiles(z);
     if (tl.areas) {
@@ -246,20 +269,27 @@ function ZoneEditor(root, opts) {
       f.onsubmit = (e) => {
         e.preventDefault();
         const v = f.elements.name.value.trim();
-        if (S.zone.regions.some(r => r.name.toLowerCase() === v.toLowerCase() && r.name !== value)) { id('name-msg').textContent = 'Another region already has this name.'; return; }
+        const others = askName.counts ? (S.zone.counts || []) : S.zone.regions;
+        if (others.some(r => r.name.toLowerCase() === v.toLowerCase() && r.name !== value)) { id('name-msg').textContent = `Another ${askName.counts ? 'counting line' : 'region'} already has this name.`; return; }
         done(v);
       };
     });
   }
   function nextName(kind) {
-    const base = { alert: 'Alert', watch: 'Gate', ignore: 'No detection', near: 'Outside', inside: 'Inside', band: 'Band', landing: 'Landing' }[kind];
-    for (let i = 1; ; i++) if (!S.zone.regions.some(r => r.name.toLowerCase() === `${base} ${i}`.toLowerCase())) return `${base} ${i}`;
+    const base = { alert: 'Alert', watch: 'Gate', ignore: 'No detection', near: 'Outside', inside: 'Inside', band: 'Band', landing: 'Landing', count: 'Line' }[kind];
+    const list = kind === 'count' ? (S.zone.counts || []) : S.zone.regions;
+    for (let i = 1; ; i++) if (!list.some(r => r.name.toLowerCase() === `${base} ${i}`.toLowerCase())) return `${base} ${i}`;
   }
+  async function askCountName(title, value) { askName.counts = true; try { return await askName(title, value); } finally { askName.counts = false; } }
 
   async function finishDraft() {
     const d = S.draft; S.draft = null;
     if (!d) return;
     if (d.tool === 'line' && d.pts.length >= 2) { remember(); S.zone.line = d.pts; }
+    if (d.tool === 'count' && d.pts.length >= 2) {
+      if ((S.zone.counts || []).length >= 4) { msg('At most 4 counting lines per camera.', false); changed(); return; }
+      S.countPts = d.pts; id('help').innerHTML = HELP.countIn; changed(); return;     // next click: the In side
+    }
     if (REGION_TOOLS.includes(d.tool) && d.pts.length >= 3) {
       changed();
       const gk = ['near', 'inside'].includes(d.tool);
@@ -278,18 +308,26 @@ function ZoneEditor(root, opts) {
   const nearPx = (a, b) => { const rc = id('canvas').getBoundingClientRect(); return Math.hypot((a[0] - b[0]) * rc.width, (a[1] - b[1]) * rc.height); };
 
   function setTool(t) {
-    finishDraft();
+    finishDraft(); S.countPts = null;
     S.tool = S.tool === t ? null : t;
     root.querySelectorAll('.zone-tools button').forEach(b => b.classList.toggle('active', b.dataset.tool === S.tool));
     id('help').innerHTML = HELP[S.tool];
   }
-  function onClick(ev) {
+  async function onClick(ev) {
     if (!S.tool || !S.cam || !id('name-modal').hidden) return;
     const p = pointAt(ev);
     if (S.tool === 'outside') { remember(); S.zone.outside = p; changed(); return; }
+    if (S.countPts) {                                        // the In side of the counting line just drawn
+      const pts = S.countPts;
+      if (Math.abs(sideOf(p, closestSeg(p, pts))) < 1e-4) { msg('Click beside the line, not on it.', false); return; }
+      S.countPts = null;
+      const name = await askCountName('Name this counting line', nextName('count'));
+      if (name) { remember(); S.zone.counts = [...(S.zone.counts || []), { name, points: pts, in: p }]; }
+      id('help').innerHTML = HELP[S.tool]; changed(); return;
+    }
     if (!S.draft) S.draft = { tool: S.tool, pts: [] };
     const pts = S.draft.pts;
-    if (S.tool !== 'line' && pts.length >= 3 && nearPx(p, pts[0]) < 12) { finishDraft(); return; }
+    if (S.tool !== 'line' && S.tool !== 'count' && pts.length >= 3 && nearPx(p, pts[0]) < 12) { finishDraft(); return; }
     if (pts.length && nearPx(p, pts[pts.length - 1]) < 3) return;      // the second click of a double-click
     pts.push(p); draw();
   }
@@ -305,6 +343,7 @@ function ZoneEditor(root, opts) {
   }
   async function save() {
     await finishDraft();
+    if (S.countPts) { msg('Click the In side of the new counting line first (or Esc to drop it).', false); return; }
     const nr = team && !S.zone.outside && S.zone.regions.find(r => r.kind === 'near');   // side removed from the list: the outside region gives it again
     if (nr) S.zone.outside = [nr.points.reduce((a, p) => a + p[0], 0) / nr.points.length, nr.points.reduce((a, p) => a + p[1], 0) / nr.points.length];
     if (S.zone.line.length >= 2 && !S.zone.outside) { msg(team ? 'Draw the outside region (2) — it tells the line which side is outside.' : 'Mark the outside side first (tool “Outside side”).', false); return; }
@@ -355,7 +394,8 @@ function ZoneEditor(root, opts) {
   id('clear').addEventListener('click', () => {
     if (!confirm(team ? 'Clear every zone of this camera? (Save to keep it that way.)'
                       : 'Clear the perimeter line and your regions of this camera? (Trinetra\'s regions stay. Save to keep it that way.)')) return;
-    remember(); S.zone = { ...empty(), regions: team ? [] : S.zone.regions.filter(r => TEAM_KINDS.includes(r.kind)) }; S.draft = null; changed(); });
+    remember(); S.zone = { ...empty(), regions: team ? [] : S.zone.regions.filter(r => TEAM_KINDS.includes(r.kind)), counts: team ? [] : (S.zone.counts || []) };
+    S.draft = null; S.countPts = null; changed(); });
   id('save').addEventListener('click', save);
   id('list').addEventListener('change', (e) => {
     const g = e.target.closest('[data-zground]'); if (!g) return;
@@ -371,9 +411,26 @@ function ZoneEditor(root, opts) {
       if (name && name !== rg.name) { remember(); rg.name = name; changed(); }
       return;
     }
+    const cr = e.target.closest('[data-zcren]');
+    if (cr) {
+      const c = S.zone.counts[Number(cr.dataset.zcren)];
+      const name = await askCountName('Rename the counting line', c.name);
+      if (name && name !== c.name) { remember(); c.name = name; changed(); }
+      return;
+    }
+    const fl = e.target.closest('[data-zcflip]');
+    if (fl) {                                                // In ⇄ Out: the In point mirrored through the line
+      remember(); const c = S.zone.counts[Number(fl.dataset.zcflip)];
+      const [a, b2] = closestSeg(c.in, c.points), dx = b2[0] - a[0], dy = b2[1] - a[1], L = dx * dx + dy * dy || 1;
+      const t = ((c.in[0] - a[0]) * dx + (c.in[1] - a[1]) * dy) / L, q = [a[0] + t * dx, a[1] + t * dy];
+      c.in = [Math.min(0.99, Math.max(0.01, 2 * q[0] - c.in[0])), Math.min(0.99, Math.max(0.01, 2 * q[1] - c.in[1]))];
+      changed(); return;
+    }
     const b = e.target.closest('[data-zdel]'); if (!b) return; remember();
     const k = b.dataset.zdel;
-    if (k === 'line') S.zone.line = []; else if (k === 'outside') S.zone.outside = null; else S.zone.regions.splice(Number(k.split(':')[1]), 1);
+    if (k === 'line') S.zone.line = []; else if (k === 'outside') S.zone.outside = null;
+    else if (k.startsWith('c:')) S.zone.counts.splice(Number(k.split(':')[1]), 1);
+    else S.zone.regions.splice(Number(k.split(':')[1]), 1);
     changed();
   });
   const cv = id('canvas');
@@ -384,7 +441,7 @@ function ZoneEditor(root, opts) {
   document.addEventListener('keydown', (e) => {
     if (!root.offsetParent || e.target.closest('input,select,textarea')) return;
     if (e.key === 'Enter') finishDraft();
-    if (e.key === 'Escape') { S.draft = null; draw(); }
+    if (e.key === 'Escape') { S.draft = null; S.countPts = null; if (S.tool) id('help').innerHTML = HELP[S.tool]; draw(); }
     if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); undo(); }
   });
   window.addEventListener('resize', () => { sizeCanvas(); draw(); });

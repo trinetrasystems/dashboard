@@ -64,6 +64,7 @@ const ICONS = {
   'door':       '<path d="M13 4h3a2 2 0 0 1 2 2v14M2 20h3M13 20h9M10 12v.01"/><path d="M13 4.6v16.2a.6.6 0 0 1-.8.6L5 19V5.6a1 1 0 0 1 .8-1l6.6-1.6a.6.6 0 0 1 .6.6Z"/>',
   'radio':      '<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5M19.1 4.9C23 8.8 23 15.1 19.1 19"/><circle cx="12" cy="12" r="2"/>',
   'alert':      '<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z"/><path d="M12 9v4M12 17h.01"/>',
+  'car':        '<path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9L18.4 10.5 16 7c-.4-.6-1-1-1.7-1H9.7c-.7 0-1.3.4-1.7 1l-2.4 3.5L3.5 11.1C2.7 11.3 2 12.1 2 13v3c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/>',
 };
 
 function icon(name, cls = '') {
@@ -185,6 +186,7 @@ const NAV = [
     { icon: 'shield',     label: 'Live',            href: 'index.html',      need: 'live' },
     { icon: 'bell',       label: 'Alerts',          href: 'alerts.html',     need: 'live' },
     { icon: 'line-chart', label: 'Logs & Charts',   href: 'logs.html',       need: 'logs' },
+    { icon: 'car',        label: 'Vehicles',        href: 'vehicles.html',   need: 'live' },
   ]},
   { section: 'Site', items: [                         // team tools a Trinetra switch hands to the client (29 Nov 2026)
     { icon: 'map-pin',    label: 'Perimeter zones', href: 'site.html#zones',    need: '@zones' },
