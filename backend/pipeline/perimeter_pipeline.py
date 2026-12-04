@@ -817,7 +817,7 @@ class App:
                 p1, p2 = (int(b[0] * sx), int(b[1] * sy)), (int((b[0] + b[2]) * sx), int((b[1] + b[3]) * sy))
                 col = (60, 200, 60) if way == "in" else (40, 140, 255)
                 cv2.rectangle(img, p1, p2, col, 3, cv2.LINE_AA)
-                tag = f"{way.upper()} · {name}"
+                tag = f"{'CAME IN' if way == 'in' else 'WENT OUT'} - {name}"   # plain ASCII: cv2 cannot draw "·"; the page's words
                 cv2.putText(img, tag, (p1[0], max(16, p1[1] - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4, cv2.LINE_AA)
                 cv2.putText(img, tag, (p1[0], max(16, p1[1] - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2, cv2.LINE_AA)
                 cv2.putText(img, w.strftime("%d %b %Y %H:%M:%S"), (10, OUT_H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
