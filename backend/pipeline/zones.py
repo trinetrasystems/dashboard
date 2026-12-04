@@ -5,6 +5,9 @@ All points are fractions of the frame (0..1, x right, y down), so they hold for 
 
     {"line": [[x, y], ...],           # the perimeter line (wall / fence top), a polyline of 2+ points
      "outside": [x, y],               # a point on the OUTSIDE of the line (the inside is the other side)
+     "perimeters": [{"points": [[x, y], ...], "outside": [x, y]}, ...],   # 4 Dec 2026: up to 4 perimeter lines (two
+                                      # walls in one picture), each with its own outside side; the first is also kept
+                                      # in "line" / "outside" (older readers). A point is judged by its NEAREST line.
      "regions": [{"name": "Gate A",   "kind": "watch",  "points": [...]},           # the team's custom rules decide
                  {"name": "Outside", "kind": "near",   "points": [...]},           # the OUTSIDE region along the wall
                                                                                     # (29 Nov 2026; was "near wall"): loitering,
@@ -108,10 +111,35 @@ def _extended_side(p, line) -> float:
     return _side_of_segment(p, a, b)
 
 
+MAX_PERIMETERS = 4                                    # perimeter lines per camera (4 Dec 2026)
+
+
+def perimeters(zone) -> list:
+    """the camera's perimeter lines [{"points", "outside"}] (4 Dec 2026: several per camera); zones saved before have
+    one "line" + "outside" """
+    zone = zone or {}
+    ps = zone.get("perimeters")
+    if isinstance(ps, list) and ps:
+        return [{"points": q.get("points") or [], "outside": q.get("outside")} for q in ps
+                if isinstance(q, dict) and len(q.get("points") or []) >= 2]
+    line = zone.get("line") or []
+    return [{"points": line, "outside": zone.get("outside")}] if len(line) >= 2 else []
+
+
+def nearest_perimeter(p, zone):
+    """the perimeter line (with an outside side) nearest to p, or None: with two walls in one picture the nearest wall
+    decides inside / outside (one line: that line, as before)"""
+    ps = [q for q in perimeters(zone) if q["outside"]]
+    if len(ps) <= 1:
+        return ps[0] if ps else None
+    return min(ps, key=lambda q: _dist_to_line(p, q["points"]))
+
+
 def is_outside(p, zone) -> bool:
-    line, out = zone.get("line") or [], zone.get("outside")
-    if len(line) < 2 or not out:
+    q = nearest_perimeter(p, zone or {})
+    if not q:
         return False
+    line, out = q["points"], q["outside"]
     s_out = _extended_side(_pt(out), line)
     s_p = _extended_side(p, line)
     return s_out != 0 and s_p * s_out > 0
@@ -125,23 +153,11 @@ ASPECT = 16 / 9                         # (in frame heights; x is scaled so a di
 def near_wall(p, zone) -> bool:
     """a person standing at p (foot point, fractions of the frame) is near the wall — a possible thrower: in the outside
     region ("near") or the inside region when any is drawn (a throw in is thrown from outside, a throw out from inside),
-    else within NEAR_LINE frame heights of the perimeter line"""
+    else within NEAR_LINE frame heights of a perimeter line"""
     nears = regions(zone or {}, "near") + regions(zone or {}, "inside")
     if nears:
         return any(in_polygon(p, r["points"]) for r in nears)
-    line = (zone or {}).get("line") or []
-    if len(line) < 2:
-        return False
-    best = None
-    for i in range(len(line) - 1):
-        a, b = _pt(line[i]), _pt(line[i + 1])
-        ax, ay, bx, by, px, py = a[0] * ASPECT, a[1], b[0] * ASPECT, b[1], p[0] * ASPECT, p[1]
-        dx, dy = bx - ax, by - ay
-        L = dx * dx + dy * dy
-        t = 0.0 if L == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L))
-        d = ((px - ax - t * dx) ** 2 + (py - ay - t * dy) ** 2) ** 0.5
-        best = d if best is None else min(best, d)
-    return best is not None and best <= NEAR_LINE
+    return any(_dist_to_line(p, q["points"]) <= NEAR_LINE for q in perimeters(zone))
 
 
 def regions(zone, kind=None) -> list:
@@ -174,9 +190,8 @@ def ignored(p, zone) -> bool:
 def region_side(region, zone):
     """which side of the perimeter line a region lies on: "inside" / "outside" (most of its area), None without a line.
     A landing zone's side decides which throws it confirms: "in" lands inside, "out" lands outside (28 Nov 2026)."""
-    line, out = (zone or {}).get("line") or [], (zone or {}).get("outside")
     pts = region.get("points") or []
-    if len(line) < 2 or not out or len(pts) < 3:
+    if not any(q["outside"] for q in perimeters(zone)) or len(pts) < 3:
         return None
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
     n_out = n_in = 0
@@ -232,7 +247,8 @@ def describe(label: str, box, zone, frame_w: float, frame_h: float):
             names.append(r["name"])
             near = near or r["kind"] == "near"
     if target_of(lab) == "person" and lab != OUTSIDE_PERSON and \
-            box_on_line((box[0] / frame_w, box[1] / frame_h, box[2] / frame_w, box[3] / frame_h), zone.get("line")):
+            any(box_on_line((box[0] / frame_w, box[1] / frame_h, box[2] / frame_w, box[3] / frame_h), q["points"])
+                for q in perimeters(zone)):
         alert = True                                  # a person ON the perimeter line: climbing over the wall
         names.append(CROSSED_REGION)
     outside = lab in (OUTSIDE_PERSON, OUTSIDE_OBJECT) or is_outside(foot, zone)
@@ -256,7 +272,7 @@ class LineCrossing:
 
     def update(self, cam: str, track, foot, zone, now: float) -> bool:
         """foot = (x, y) as fractions of the frame → True exactly once, on the observation that completes a crossing"""
-        if track is None or len(zone.get("line") or []) < 2 or not zone.get("outside"):
+        if track is None or not any(q["outside"] for q in perimeters(zone)):
             return False
         k = (cam, track)
         if ignored(foot, zone):                       # a no-detection region: never a crossing (the track starts again)
@@ -460,19 +476,21 @@ def clean(zone) -> dict:
             raise ValueError("points are fractions of the frame (0..1)")
         return [round(x, 5), round(y, 5)]
 
-    line = [pt(p) for p in zone.get("line") or []]
-    if len(line) == 1 or len(line) > 50:
-        raise ValueError("the perimeter line needs 2–50 points")
-    out = pt(zone["outside"]) if zone.get("outside") else None
-    outs = [r for r in (zone.get("regions") or []) if isinstance(r, dict) and r.get("kind") == "near" and len(r.get("points") or []) >= 3]
-    if line and not out and outs:                     # the outside side = the middle of the outside region (29 Nov 2026)
-        try:
-            pts = [pt(p) for p in outs[0]["points"]]
-            out = [round(sum(p[0] for p in pts) / len(pts), 5), round(sum(p[1] for p in pts) / len(pts), 5)]
-        except (TypeError, ValueError, KeyError):
-            out = None
-    if line and not out:
-        raise ValueError("draw the outside region (or mark the outside side) so the line knows which side is outside")
+    raw_p = zone.get("perimeters")
+    if not raw_p:                                     # zones before 4 Dec 2026: one line + its outside point
+        raw_p = [{"points": zone.get("line") or [], "outside": zone.get("outside")}]
+    if not isinstance(raw_p, list) or len(raw_p) > MAX_PERIMETERS:
+        raise ValueError(f"at most {MAX_PERIMETERS} perimeter lines per camera")
+    perims = []
+    for q in raw_p:
+        if not isinstance(q, dict):
+            raise ValueError("a perimeter line is {points, outside}")
+        pts = [pt(p) for p in q.get("points") or []]
+        if not pts:
+            continue
+        if len(pts) == 1 or len(pts) > 50:
+            raise ValueError("a perimeter line needs 2–50 points")
+        perims.append({"points": pts, "outside": pt(q["outside"]) if q.get("outside") else None})
     raw = regions(zone)
     if len(raw) > 40:
         raise ValueError("at most 40 regions per camera")
@@ -503,12 +521,13 @@ def clean(zone) -> dict:
     if sum(1 for r in rs if r["kind"] == "landing" or r.get("ground")) > MAX_GROUND:
         raise ValueError(f"at most {MAX_GROUND} areas watched by the landing memory per camera (landing zones + areas with "
                          "\"watch the ground\")")
+    outside_sides(perims, rs)                         # each line's outside side, from the regions along it
     for r in rs:
         if r["kind"] == "band":
-            if len(line) < 2:
+            if not perims:
                 raise ValueError(f"throw band {r['name']}: draw the perimeter line (the wall top) and its outside side first "
                                  "— a throw is an object crossing it from outside to inside")
-            if not line_meets(r["points"], line):
+            if not any(line_meets(r["points"], q["points"]) for q in perims):
                 raise ValueError(f"throw band {r['name']}: the perimeter line must run through the band (the band is the "
                                  "strip just above and below the wall top)")
     raw_c = zone.get("counts") or []
@@ -535,7 +554,103 @@ def clean(zone) -> dict:
         if VehicleCounter._side(inn, pts) == 0 or _dist_to_line(inn, pts) < 0.005:
             raise ValueError(f"counting line {name}: the In point must be beside the line, not on it")
         counts.append({"name": name, "points": pts, "in": inn})
-    return {"line": line, "outside": out, "regions": rs, "counts": counts}
+    if perims:
+        line, out = perims[0]["points"], perims[0]["outside"]
+    else:
+        line, out = [], (pt(zone["outside"]) if zone.get("outside") else None)
+    return {"line": line, "outside": out, "perimeters": perims, "regions": rs, "counts": counts}
+
+
+def _beyond(c, line):
+    """a point in the frame on the OTHER side of the line from c, or None"""
+    a, b = _closest_segment(c, line)
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = dx * dx + dy * dy
+    t = 0.0 if L == 0 else max(0.0, min(1.0, ((c[0] - a[0]) * dx + (c[1] - a[1]) * dy) / L))
+    q = (a[0] + t * dx, a[1] + t * dy)
+    s_c = _extended_side(c, line)
+    for k in (1.0, 0.5, 0.25, 0.1, 0.05, 0.02):
+        o = (q[0] + (q[0] - c[0]) * k, q[1] + (q[1] - c[1]) * k)
+        if 0 <= o[0] <= 1 and 0 <= o[1] <= 1 and s_c * _extended_side(o, line) < 0:
+            return [round(o[0], 5), round(o[1], 5)]
+    return None
+
+
+def _samples(poly):
+    """points spread over a region's area (a 16 x 16 grid over its box, those inside it; else its corners)"""
+    xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+    pts = [(min(xs) + (max(xs) - min(xs)) * (i + 0.5) / 16, min(ys) + (max(ys) - min(ys)) * (j + 0.5) / 16)
+           for i in range(16) for j in range(16)]
+    return [q for q in pts if in_polygon(q, poly)] or [_pt(p) for p in poly]
+
+
+def _region_dist(r, line) -> float:
+    return min(_dist_to_line(q, line) for q in _samples(r["points"]))
+
+
+def _alongside(q, line) -> bool:
+    """q lies beside the drawn line (its nearest point on the line is not one of the line's two ends)"""
+    best, bt, bi = None, 0.0, 0
+    for i in range(len(line) - 1):
+        a, b = _pt(line[i]), _pt(line[i + 1])
+        dx, dy = (b[0] - a[0]) * ASPECT, b[1] - a[1]
+        L = dx * dx + dy * dy
+        t = 0.0 if L == 0 else max(0.0, min(1.0, (((q[0] - a[0]) * ASPECT) * dx + (q[1] - a[1]) * dy) / L))
+        d = ((q[0] - a[0]) * ASPECT - t * dx) ** 2 + (q[1] - a[1] - t * dy) ** 2
+        if best is None or d < best:
+            best, bt, bi = d, t, i
+    closed = _pt(line[0]) == _pt(line[-1])
+    return closed or not ((bi == 0 and bt <= 0) or (bi == len(line) - 2 and bt >= 1))
+
+
+def _side_point(r, line):
+    """a point of region r close to the line, on the side where most of the region's area beside the line lies (a region
+    may overlap the line, wrap round a curved / round line, or reach past the line's end when shared by two lines), or None"""
+    smp = _samples(r["points"])
+    side = [q for q in smp if _alongside(q, line)] or smp
+    sides = [1 if _extended_side(q, line) > 0 else -1 for q in side if _extended_side(q, line) != 0]
+    if not sides:
+        return None
+    want = sum(sides) >= 0
+    cand = sorted((q for q in side if _extended_side(q, line) != 0 and (_extended_side(q, line) > 0) == want),
+                  key=lambda q: _dist_to_line(q, line))
+    cand = [q for q in cand if _dist_to_line(q, line) > 0.004] or cand
+    return [round(cand[0][0], 5), round(cand[0][1], 5)] if cand else None
+
+
+SHARE_DIST = 0.15        # a region another line owns serves this line too when it reaches this close (frame heights)
+
+
+def outside_sides(perims, rs):
+    """fills in each perimeter line's missing outside side (in place), from the regions drawn along it — a region
+    belongs to the line it is nearest to: its own outside region, else the far side of its own inside region, else an
+    outside region shared with another line (the nearest, reaching within SHARE_DIST of it), else the far side of such an
+    inside region; raises
+    ValueError naming the line that has none (4 Dec 2026, several lines per camera — one line: as before)"""
+    if not perims:
+        return
+    outs, ins = [r for r in rs if r["kind"] == "near"], [r for r in rs if r["kind"] == "inside"]
+    dist = {id(r): [_region_dist(r, q["points"]) for q in perims] for r in outs + ins}
+    owner = {i: min(range(len(perims)), key=lambda k: d[k]) for i, d in dist.items()}
+    for k, q in enumerate(perims):
+        if q["outside"]:
+            continue
+        line, got = q["points"], None
+        for group, own, far in ((outs, True, False), (ins, True, True), (outs, False, False), (ins, False, True)):
+            cands = sorted((r for r in group if (owner[id(r)] == k if own else dist[id(r)][k] <= SHARE_DIST)),
+                           key=lambda r: dist[id(r)][k])
+            for r in cands:
+                sp = _side_point(r, line)
+                got = (_beyond(sp, line) if far else sp) if sp else None
+                if got:
+                    break
+            if got:
+                break
+        if not got:
+            raise ValueError(("perimeter line %d: " % (k + 1) if len(perims) > 1 else "") +
+                             "draw the outside region (2) along it (or mark the outside side) so the line knows which "
+                             "side is outside")
+        q["outside"] = got
 
 
 def keep_team_regions(new: dict, old: dict) -> dict:
@@ -616,4 +731,57 @@ if __name__ == "__main__":                            # python3 zones.py: self-t
     zc = {**z, "regions": [{"name": "Neighbour", "kind": "ignore", "points": [[0.4, 0.0], [0.6, 0.0], [0.6, 1.0], [0.4, 1.0]]}]}
     lc = LineCrossing(need=3)                                                   # crossing inside a no-detection region: never
     assert not any(lc.update("c", 2, p, zc, t) for t, p in enumerate([o, o, o, i, i, i, i]))
+    # several perimeter lines (4 Dec 2026): two walls, outside to the left of the left one and right of the right one
+    L1, L2 = [[0.3, 0.1], [0.3, 0.9]], [[0.7, 0.1], [0.7, 0.9]]
+    o1 = {"name": "Outside L", "kind": "near", "points": [[0.05, 0.2], [0.28, 0.2], [0.28, 0.8], [0.05, 0.8]]}
+    o2 = {"name": "Outside R", "kind": "near", "points": [[0.72, 0.2], [0.95, 0.2], [0.95, 0.8], [0.72, 0.8]]}
+    i2 = {"name": "Inside R", "kind": "inside", "points": [[0.55, 0.2], [0.68, 0.2], [0.68, 0.8], [0.55, 0.8]]}
+    zm = clean({"perimeters": [{"points": L1}, {"points": L2}], "regions": [o2, o1]})
+    assert zm["line"] == L1 and zm["outside"][0] < 0.3 and zm["perimeters"][1]["outside"][0] > 0.7, zm
+    assert is_outside((0.1, 0.5), zm) and is_outside((0.9, 0.5), zm) and not is_outside((0.5, 0.5), zm)
+    assert classify("person", box(900, 600), zm, 1000, 1000) == OUTSIDE_PERSON and classify("person", box(500, 600), zm, 1000, 1000) is None
+    assert describe("person", box(700, 600), zm, 1000, 1000)["alert"]                      # on the second line: climbing
+    assert region_side({"name": "x", "kind": "landing", "points": [[0.75, 0.3], [0.9, 0.3], [0.9, 0.6], [0.75, 0.6]]}, zm) == "outside"
+    lc = LineCrossing(need=3)                                                   # over the second wall, from outside in
+    assert [lc.update("c", 3, p, zm, t) for t, p in enumerate([(0.9, 0.5)] * 3 + [(0.6, 0.5)] * 3)][-1] is True
+    zi2 = clean({"perimeters": [{"points": L1}, {"points": L2}], "regions": [o1, i2]})      # line 2: only an inside region
+    assert zi2["perimeters"][1]["outside"][0] > 0.7 and is_outside((0.9, 0.5), zi2) and not is_outside((0.6, 0.5), zi2)
+    try:
+        clean({"perimeters": [{"points": L1}, {"points": L2}], "regions": [o1]})          # line 2: no side at all
+        raise AssertionError("not refused")
+    except ValueError as e:
+        assert str(e).startswith("perimeter line 2:"), e
+    try:
+        clean({"line": L1, "regions": []})                                               # one line, no side: as before
+        raise AssertionError("not refused")
+    except ValueError as e:
+        assert str(e).startswith("draw the outside region"), e
+    assert clean({"perimeters": [{"points": L1}, {"points": L2}], "regions": [o1, o2]}) == \
+        clean({**zm, "regions": [o1, o2]}) | {}                                          # saved again: the same
+    assert perimeters({"line": L1, "outside": [0.1, 0.5]}) == [{"points": L1, "outside": [0.1, 0.5]}]   # old zones
+    bandR = {"name": "Band R", "kind": "band", "points": [[0.65, 0.2], [0.75, 0.2], [0.75, 0.8], [0.65, 0.8]]}
+    assert clean({**zm, "regions": [o1, o2, bandR]})                                       # a band on the second line
+    # one outside region shared by two lines: a corner, walls along y = 0.5 (x < 0.5) and x = 0.5 (y > 0.5), outside = top right
+    C1, C2 = [[0.05, 0.5], [0.5, 0.5]], [[0.5, 0.5], [0.5, 0.95]]
+    corner = {"name": "Outside corner", "kind": "near", "points": [[0.05, 0.3], [0.9, 0.3], [0.9, 0.95], [0.55, 0.95], [0.55, 0.45], [0.05, 0.45]]}
+    zs = clean({"perimeters": [{"points": C1}, {"points": C2}], "regions": [corner]})
+    assert is_outside((0.3, 0.4), zs) and is_outside((0.7, 0.8), zs) and not is_outside((0.3, 0.7), zs), zs["perimeters"]
+    # a round perimeter (a closed polyline, 24 points) with an outside ring that overlaps the line a little
+    import math as _m
+    circ = [[round(0.5 + 0.2 * _m.cos(2 * _m.pi * k / 24) * 9 / 16, 5), round(0.5 + 0.2 * _m.sin(2 * _m.pi * k / 24), 5)] for k in range(25)]
+    arc = lambda rad, ks: [[round(0.5 + rad * _m.cos(_m.pi * (1 + k / 12)) * 9 / 16, 5), round(0.5 + rad * _m.sin(_m.pi * (1 + k / 12)), 5)] for k in ks]
+    ring = {"name": "Ring", "kind": "near", "points": arc(0.3, range(13)) + arc(0.18, range(12, -1, -1))}   # the top half, over the line
+    zr = clean({"perimeters": [{"points": circ}], "regions": [ring]})
+    assert not is_outside((0.5, 0.5), zr) and is_outside((0.5, 0.05), zr) and is_outside((0.05, 0.5), zr) and is_outside((0.95, 0.9), zr), zr["outside"]
+    straddle = {"name": "Sloppy", "kind": "near", "points": [[0, 0.45], [1, 0.45], [1, 0.1], [0, 0.1]]}   # over the line a bit
+    zst = clean({"line": [[0, 0.5], [1, 0.5]], "regions": [{**straddle, "points": [[0, 0.55], [1, 0.55], [1, 0.1], [0, 0.1]]}]})
+    assert is_outside((0.5, 0.2), zst) and not is_outside((0.5, 0.8), zst), zst["outside"]
+    # many regions + counting lines + a band, all overlapping one another and the lines: saved, nothing refused
+    many = [{"name": f"Out {k}", "kind": "near", "points": [[0.1 * k, 0.1], [0.1 * k + 0.15, 0.1], [0.1 * k + 0.15, 0.49], [0.1 * k, 0.49]]} for k in range(4)] + \
+           [{"name": f"In {k}", "kind": "inside", "points": [[0.1 * k, 0.51], [0.1 * k + 0.15, 0.51], [0.1 * k + 0.15, 0.9], [0.1 * k, 0.9]]} for k in range(4)]
+    cnt = [{"name": f"Gate {k}", "points": [[0.2 + 0.2 * k, 0.2], [0.2 + 0.2 * k, 0.8]], "in": [0.25 + 0.2 * k, 0.5]} for k in range(4)]
+    zz = clean({"perimeters": [{"points": [[0, 0.5], [1, 0.5]]}, {"points": [[0, 0.52], [1, 0.48]]}],
+                "regions": many + [{**band, "points": [[0.1, 0.4], [0.9, 0.4], [0.9, 0.6], [0.1, 0.6]]}], "counts": cnt})
+    assert len(zz["regions"]) == 9 and len(zz["counts"]) == 4 and all(_extended_side(q["outside"], q["points"]) * _extended_side((0.5, 0.2), q["points"]) > 0 for q in zz["perimeters"]), zz["perimeters"]
+    assert is_outside((0.5, 0.3), zz) and not is_outside((0.5, 0.7), zz)
     print("zones self-test ok")

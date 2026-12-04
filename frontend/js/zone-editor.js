@@ -10,6 +10,9 @@
  * but cannot change them (the server keeps them as they are).
  * Counting lines (4 Dec 2026, team only; the Vehicles tab): a line across a road / gate + a click on its In side — a
  * vehicle crossing it towards that side is counted In, the other way Out (zones.VehicleCounter). Up to 4 per camera.
+ * Several perimeter lines (4 Dec 2026, the user: two walls in one picture): up to 4, each with its own outside side —
+ * the middle of the outside region drawn along it (a region belongs to the line it is nearest to), else the far side of
+ * the inside region along it. Saved as "perimeters" (+ the first one as "line" / "outside" for older readers).
  * Points are fractions of the frame; the outside-side rule is the same as backend/pipeline/zones.py.
  * ──────────────────────────────────────────────────────────────────────────── */
 function ZoneEditor(root, opts) {
@@ -22,19 +25,36 @@ function ZoneEditor(root, opts) {
   const team = !!opts.team;
   const HELP = {    // what to click, and WHY it is drawn (which alert needs it) — 29 Nov 2026: the user's order
     null: 'Draw in the numbered order: 1 and 2 for every camera, 3 recommended, 4 for throws. Objects left or thrown on the ground: keep “Also watch the ground” ticked on the outside / inside region. Pick a tool, then click on the picture.',
-    line: '<b>1 · Perimeter line</b> — the top of the wall. A person <b>on</b> this line = <b>Person climbing over the wall</b>, at once; an object flying over it = a throw (in or out). Click along the wall top point by point; <b>double-click</b> or <b>Enter</b> to finish.',
+    line: '<b>1 · Perimeter line</b> — the top of the wall. A person <b>on</b> this line = <b>Person climbing over the wall</b>, at once; an object flying over it = a throw (in or out). Click along the wall top point by point; <b>double-click</b> or <b>Enter</b> to finish. A <b>curved or round wall</b>: click many points along it, or <b>hold the mouse button and drag</b> along it (let go to finish); click the first point again to close a round line. Two walls in the picture? Draw another line (up to 4); one outside region can serve two lines that meet, or draw one along each.',
     near: '<b>2 · Outside region</b> — the strip OUTSIDE along the wall that is watched. A person here longer than the set time = <b>Person loitering near the wall</b>; an object here longer than the set time = <b>Unattended object</b>; a person here in the minute before a throw = the thrower. It also tells the line which side is outside. With <b>“Also watch the ground”</b> (ticked by default) the landing memory also finds anything new left or thrown here = <b>Unattended object</b> / where a throw landed. Click its corners, close it (first point or double-click), name it.',
     inside: '<b>3 · Inside region</b> (recommended) — the strip INSIDE along the wall. No alert of its own: it shows the inside, and a person here in the minute before a throw <b>out</b> is that throw\'s thrower (without it a throw out is only alerted when the thrower is in the outside region). With <b>“Also watch the ground”</b> (ticked by default) anything new left or thrown in here = <b>Unattended object</b> / where a throw landed. Click its corners, close it, name it.',
     band: '<b>4 · Throw band</b> — needed for <b>Person throws something over the wall</b>. A thin strip along the wall top, a little above and below it — the perimeter line must run through it. Every frame is checked here for a small fast object crossing the line, thrown in or out. Keep it tight: trees, the road and lights must stay out.',
     landing: '<b>Landing zone</b> (only if needed: ground the outside / inside regions do not cover) — the ground where something thrown or left would lie (up to 4, inside and / or outside). The landing memory finds ANY new thing there — also what the detector has no name for (a packet, a bottle): right after a throw it says where the object landed; still there after the set time = <b>Unattended object</b>. Then collect its pictures on the Landing memory tab. Leave out moving things (trees, a busy path).',
-    outside: '<b>Outside side</b> (only if no outside region is drawn) — click once anywhere outside the wall.',
+    outside: '<b>Outside side</b> (only if no outside region is drawn) — click once anywhere outside the wall, near the line it belongs to.',
     ignore: '<b>No-detection region</b> (only if needed) — stops false alerts from a place you do not watch: a road, a neighbour\'s plot, a moving tree. Nothing there ever alerts — no person or object, no person on the line, no throw, no landing / left object. Click its corners, close it, name it.',
     count: '<b>Counting line</b> (Vehicles tab) — a line across the road or the gate where vehicles pass. Click its two ends (more points for a bend); <b>double-click</b> or <b>Enter</b> to finish. Then <b>click the In side</b>: a vehicle crossing the line towards that side counts <b>In</b>, the other way <b>Out</b>. Draw it where every vehicle passes fully in view, not at the picture\'s edge; parked vehicles are never counted.',
     countIn: '<b>Counting line — In side</b>: click once on the side vehicles go TO when they come <b>in</b>.',
     watch: '<b>Watch region</b> (rarely needed) — a special place for a custom rule (Alerts → Alert settings → Custom rules, Trinetra team), e.g. “a vehicle at the gate for 30 min”. On its own it does nothing. Click its corners, close it, name it.',
   };
-  const S = { cam: null, zone: null, draft: null, tool: null, hist: [], dirty: false, hover: null, countPts: null };
-  const empty = () => ({ line: [], outside: null, regions: [], counts: [] });
+  const S = { cam: null, zone: null, draft: null, tool: null, hist: [], dirty: false, hover: null, countPts: null, drag: null, skipClick: false };
+  const LINE_MAX = 50, MAX_GROUND = 6;                       // the server's limits (zones.clean)
+  const thin = (pts) => pts.length <= LINE_MAX ? pts                                  // a dragged line: at most 50 points
+    : [...Array(LINE_MAX).keys()].map(i => pts[Math.round(i * (pts.length - 1) / (LINE_MAX - 1))]);
+  const empty = () => ({ perimeters: [], regions: [], counts: [] });
+  const MAX_LINES = 4, ASPECT = 16 / 9;
+  /* the zone as saved (old: one line + outside) → as edited (perimeters); and back */
+  function toEdit(z) {
+    z = z || {};
+    const ps = (z.perimeters || []).filter(q => (q.points || []).length >= 2).map(q => ({ points: q.points, outside: q.outside || null }));
+    if (!ps.length && (z.line || []).length >= 2) ps.push({ points: z.line, outside: z.outside || null });
+    const out = { ...empty(), ...z, perimeters: ps };
+    delete out.line; delete out.outside;
+    return out;
+  }
+  function toSave(z) {
+    const ps = z.perimeters || [];
+    return { ...z, line: ps.length ? ps[0].points : [], outside: ps.length ? ps[0].outside : null, perimeters: ps };
+  }
   const id = (x) => root.querySelector(`[data-ze="${x}"]`);
 
   root.innerHTML = `
@@ -110,11 +130,83 @@ function ZoneEditor(root, opts) {
     return seg;
   }
   const sideOf = (p, [a, b]) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
-  function isOutside(p, z) {
-    if (z.line.length < 2 || !z.outside) return null;
-    const so = sideOf(z.outside, closestSeg(z.outside, z.line)), sp = sideOf(p, closestSeg(p, z.line));
+  function distTo(p, line) {                       // in frame heights, x scaled (zones._dist_to_line)
+    let best = Infinity;
+    for (let i = 0; i < line.length - 1; i++) {
+      const ax = line[i][0] * ASPECT, ay = line[i][1], bx = line[i + 1][0] * ASPECT, by = line[i + 1][1], px = p[0] * ASPECT, py = p[1];
+      const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L)) : 0;
+      best = Math.min(best, Math.hypot(px - ax - t * dx, py - ay - t * dy));
+    }
+    return best;
+  }
+  function sideOfLine(p, q) {                      // one perimeter line {points, outside}: true = outside
+    const so = sideOf(q.outside, closestSeg(q.outside, q.points)), sp = sideOf(p, closestSeg(p, q.points));
     return so !== 0 && sp * so > 0;
   }
+  function isOutside(p, z) {                       // the NEAREST line (with an outside side) decides — zones.is_outside
+    const ps = (z.perimeters || []).filter(q => q.points.length >= 2 && q.outside);
+    if (!ps.length) return null;
+    const q = ps.length === 1 ? ps[0] : ps.reduce((a, b) => distTo(p, b.points) < distTo(p, a.points) ? b : a);
+    return sideOfLine(p, q);
+  }
+  /* each line's outside side from the regions along it (the same rule as zones.outside_sides): a region belongs to the
+     line it is nearest to — its own outside region, else the far side of its own inside region, else an outside (then
+     inside) region of another line reaching within 0.15 of it (one region shared by two walls); the side is where most
+     of the region's area BESIDE the line lies, so a region may overlap the line or wrap round a curved / round line.
+     A line with none keeps what it had (a clicked point, or none). */
+  const SHARE = 0.15, r5 = (v) => Math.round(v * 1e5) / 1e5;
+  function beyond(c, line) {
+    const [a, b] = closestSeg(c, line), dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+    const t = L ? Math.max(0, Math.min(1, ((c[0] - a[0]) * dx + (c[1] - a[1]) * dy) / L)) : 0, q = [a[0] + t * dx, a[1] + t * dy];
+    const sc = sideOf(c, closestSeg(c, line));
+    for (const k of [1, 0.5, 0.25, 0.1, 0.05, 0.02]) {
+      const o = [q[0] + (q[0] - c[0]) * k, q[1] + (q[1] - c[1]) * k];
+      if (o[0] >= 0 && o[0] <= 1 && o[1] >= 0 && o[1] <= 1 && sc * sideOf(o, closestSeg(o, line)) < 0) return o.map(r5);
+    }
+    return null;
+  }
+  function samples(poly) {
+    const xs = poly.map(p => p[0]), ys = poly.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), o = [];
+    for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) { const q = [x0 + (x1 - x0) * (i + 0.5) / 16, y0 + (y1 - y0) * (j + 0.5) / 16]; if (inPoly(q, poly)) o.push(q); }
+    return o.length ? o : poly.map(p => [p[0], p[1]]);
+  }
+  function alongside(q, line) {
+    const n = line.length; if (line[0][0] === line[n - 1][0] && line[0][1] === line[n - 1][1]) return true;   // a closed (round) line
+    let best = Infinity, bt = 0, bi = 0;
+    for (let i = 0; i < n - 1; i++) {
+      const a = line[i], b = line[i + 1], dx = (b[0] - a[0]) * ASPECT, dy = b[1] - a[1], L = dx * dx + dy * dy;
+      const t = L ? Math.max(0, Math.min(1, ((q[0] - a[0]) * ASPECT * dx + (q[1] - a[1]) * dy) / L)) : 0;
+      const d = ((q[0] - a[0]) * ASPECT - t * dx) ** 2 + (q[1] - a[1] - t * dy) ** 2;
+      if (d < best) { best = d; bt = t; bi = i; }
+    }
+    return !((bi === 0 && bt <= 0) || (bi === n - 2 && bt >= 1));
+  }
+  const sideAt = (q, line) => sideOf(q, closestSeg(q, line));
+  function sidePoint(r, line) {
+    const smp = samples(r.points), al = smp.filter(q => alongside(q, line)), side = al.length ? al : smp;
+    const sg = side.filter(q => sideAt(q, line) !== 0).map(q => sideAt(q, line) > 0 ? 1 : -1);
+    if (!sg.length) return null;
+    const want = sg.reduce((a, b) => a + b, 0) >= 0;
+    let c = side.filter(q => sideAt(q, line) !== 0 && (sideAt(q, line) > 0) === want).sort((a, b) => distTo(a, line) - distTo(b, line));
+    const far = c.filter(q => distTo(q, line) > 0.004); if (far.length) c = far;
+    return c.length ? c[0].map(r5) : null;
+  }
+  function applySides(z) {
+    const ps = z.perimeters || []; if (!ps.length) return;
+    const outs = z.regions.filter(r => r.kind === 'near'), ins = z.regions.filter(r => r.kind === 'inside');
+    const dist = new Map([...outs, ...ins].map(r => { const sm = samples(r.points); return [r, ps.map(q => Math.min(...sm.map(p => distTo(p, q.points))))]; }));
+    const owner = (r) => { const d = dist.get(r); return d.indexOf(Math.min(...d)); };
+    ps.forEach((q, k) => {
+      for (const [group, own, far] of [[outs, true, false], [ins, true, true], [outs, false, false], [ins, false, true]]) {
+        const cands = group.filter(r => own ? owner(r) === k : dist.get(r)[k] <= SHARE).sort((a, b) => dist.get(a)[k] - dist.get(b)[k]);
+        for (const r of cands) {
+          const sp = sidePoint(r, q.points), got = sp && (far ? beyond(sp, q.points) : sp);
+          if (got) { q.outside = got; return; }
+        }
+      }
+    });
+  }
+  const lineName = (k) => (S.zone.perimeters.length > 1 ? `Perimeter line ${k + 1}` : 'Perimeter line');
   function inPoly(p, poly) {
     let ins = false;
     for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -136,6 +228,7 @@ function ZoneEditor(root, opts) {
     regions().filter(r => (r.kind === 'band' || r.kind === 'landing') && inPoly(p, r.points))
       .forEach(r => parts.push(r.kind === 'band' ? `throw band “${r.name}” (thrown objects)` : `landing zone “${r.name}” (new objects)`));
     if (!parts.length) return o === null && !regions().length ? 'draw the perimeter line and the outside region' : 'inside → not reported';
+
     return parts.join(' · ');
   }
 
@@ -167,21 +260,24 @@ function ZoneEditor(root, opts) {
                    near: 'rgba(168,85,247,.22)', band: 'rgba(250,204,21,.16)', landing: 'rgba(132,204,22,.14)' };
     z.regions.forEach(rg => { poly(rg.points, fill[rg.kind], COL[rg.kind], true, rg.kind === 'band' || rg.kind === 'landing' ? [8, 5] : []);
                               label(rg.name, centroid(rg.points), '#fff'); });
-    if (z.line.length >= 2) {
-      poly(z.line, null, COL.line, false); dots(z.line, COL.line);
-      if (z.outside) {
-        for (let i = 0; i < z.line.length - 1; i++) {
-          const a = z.line[i], b = z.line[i + 1], m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-          const dxp = (b[0] - a[0]) * W, dyp = (b[1] - a[1]) * H, L = Math.hypot(dxp, dyp) || 1;
-          let n = [-dyp / L * 34 * r, dxp / L * 34 * r];
-          const test = [m[0] + n[0] / W * 0.5, m[1] + n[1] / H * 0.5];
-          if (!isOutside(test, z)) n = [-n[0], -n[1]];
-          const [mx, my] = P(m); arrow(ctx, mx, my, mx + n[0], my + n[1], COL.line, r);
-        }
+    const many = z.perimeters.length > 1;
+    z.perimeters.forEach((q, k) => {
+      poly(q.points, null, COL.line, false);
+      if (q.points.length <= 12) dots(q.points, COL.line); else dots([q.points[0], q.points[q.points.length - 1]], COL.line);   // a curve: its ends
+      if (many) label(`Line ${k + 1}`, [q.points[0][0], Math.max(0.03, q.points[0][1] - 0.04)], COL.line);
+      if (!q.outside) return;
+      const every = Math.ceil((q.points.length - 1) / 8);   // arrows to this line's outside side (a curve: about 8)
+      for (let i = Math.floor(every / 2); i < q.points.length - 1; i += every) {
+        const a = q.points[i], b = q.points[i + 1], m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        const dxp = (b[0] - a[0]) * W, dyp = (b[1] - a[1]) * H, L = Math.hypot(dxp, dyp) || 1;
+        let n = [-dyp / L * 34 * r, dxp / L * 34 * r];
+        const test = [m[0] + n[0] / W * 0.5, m[1] + n[1] / H * 0.5];
+        if (!sideOfLine(test, q)) n = [-n[0], -n[1]];
+        const [mx, my] = P(m); arrow(ctx, mx, my, mx + n[0], my + n[1], COL.line, r);
       }
-    } else if (z.line.length === 1) dots(z.line, COL.line);
-    if (z.outside) { const [x, y] = P(z.outside); ctx.beginPath(); ctx.arc(x, y, 7 * r, 0, 7); ctx.fillStyle = COL.line; ctx.fill();
-                     label('OUTSIDE', [z.outside[0], Math.max(0.03, z.outside[1] - 0.05)], COL.line); }
+      const [x, y] = P(q.outside); ctx.beginPath(); ctx.arc(x, y, 7 * r, 0, 7); ctx.fillStyle = COL.line; ctx.fill();
+      label(many ? `OUTSIDE ${k + 1}` : 'OUTSIDE', [q.outside[0], Math.max(0.03, q.outside[1] - 0.05)], COL.line);
+    });
     (z.counts || []).forEach(c => {
       poly(c.points, null, COL.count, false); dots(c.points, COL.count);
       const i = Math.floor((c.points.length - 1) / 2), a = c.points[i], b = c.points[i + 1], m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
@@ -206,10 +302,10 @@ function ZoneEditor(root, opts) {
 
   function renderList() {
     const z = S.zone || empty(), rows = [];
-    rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.line}"></span>Perimeter line · ${z.line.length >= 2 ? `${z.line.length} points` : '<i>not drawn</i>'}</span>
-      ${z.line.length ? '<button class="btn sm danger-ghost" data-zdel="line" title="Delete">✕</button>' : ''}</div>`);
-    rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.line}"></span>Outside side · ${z.outside ? 'set' : '<i>not set — draw the outside region</i>'}</span>
-      ${z.outside ? '<button class="btn sm danger-ghost" data-zdel="outside" title="Delete">✕</button>' : ''}</div>`);
+    if (!z.perimeters.length) rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.line}"></span>Perimeter line · <i>not drawn</i></span></div>`);
+    z.perimeters.forEach((q, k) => rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.line}"></span>${lineName(k)} · ${q.points.length} points ·
+      ${q.outside ? 'outside side set' : `<b class="bad-text">no outside side — ${team ? 'draw an outside region (2) along it' : 'mark the outside side (2)'}</b>`}</span>
+      <button class="btn sm danger-ghost" data-zdel="p:${k}" title="Delete this line">✕</button></div>`));
     z.regions.forEach((rg, i) => {
       const locked = !team && TEAM_KINDS.includes(rg.kind);           // the team's: shown, not changed here
       rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL[rg.kind] || '#999'}"></span>
@@ -255,7 +351,7 @@ function ZoneEditor(root, opts) {
     return { areas: areas.length, tiles: set.size };
   }
   function remember() { S.hist.push(JSON.stringify(S.zone)); if (S.hist.length > 60) S.hist.shift(); S.dirty = true; msg('not saved', false); }
-  const changed = () => { renderList(); draw(); };
+  const changed = () => { if (S.zone) applySides(S.zone); renderList(); draw(); };
 
   /* ─── naming ─── */
   function askName(title, value, ground) {          // ground: undefined = no tick box, else its starting state
@@ -285,7 +381,10 @@ function ZoneEditor(root, opts) {
   async function finishDraft() {
     const d = S.draft; S.draft = null;
     if (!d) return;
-    if (d.tool === 'line' && d.pts.length >= 2) { remember(); S.zone.line = d.pts; }
+    if (d.tool === 'line' && d.pts.length >= 2) {           // another line (two walls) — up to 4; ✕ in the list removes one
+      if (S.zone.perimeters.length >= MAX_LINES) { msg(`At most ${MAX_LINES} perimeter lines per camera.`, false); changed(); return; }
+      remember(); S.zone.perimeters.push({ points: thin(d.pts), outside: null });
+    }
     if (d.tool === 'count' && d.pts.length >= 2) {
       if ((S.zone.counts || []).length >= 4) { msg('At most 4 counting lines per camera.', false); changed(); return; }
       S.countPts = d.pts; id('help').innerHTML = HELP.countIn; changed(); return;     // next click: the In side
@@ -293,12 +392,11 @@ function ZoneEditor(root, opts) {
     if (REGION_TOOLS.includes(d.tool) && d.pts.length >= 3) {
       changed();
       const gk = ['near', 'inside'].includes(d.tool);
-      const name = await askName(`Name this ${KIND[d.tool].toLowerCase()}`, nextName(d.tool), gk ? true : undefined);
+      const used = S.zone.regions.filter(r => r.kind === 'landing' || r.ground).length;   // "ground" ticked while there is room
+      const name = await askName(`Name this ${KIND[d.tool].toLowerCase()}`, nextName(d.tool), gk ? used < MAX_GROUND : undefined);
       if (name) {
         remember();
         S.zone.regions.push({ name, kind: d.tool, points: d.pts, ...(gk && id('name-form').elements.ground.checked ? { ground: true } : {}) });
-        if (d.tool === 'near' && !S.zone.outside)        // the first outside region tells the line which side is outside
-          S.zone.outside = [d.pts.reduce((a, p) => a + p[0], 0) / d.pts.length, d.pts.reduce((a, p) => a + p[1], 0) / d.pts.length];
       }
     }
     changed();
@@ -316,7 +414,13 @@ function ZoneEditor(root, opts) {
   async function onClick(ev) {
     if (!S.tool || !S.cam || !id('name-modal').hidden) return;
     const p = pointAt(ev);
-    if (S.tool === 'outside') { remember(); S.zone.outside = p; changed(); return; }
+    if (S.tool === 'outside') {                              // (client editor) the outside side of the nearest line
+      const ps = S.zone.perimeters;
+      if (!ps.length) { msg('Draw the perimeter line first.', false); return; }
+      const q = ps.reduce((a, b) => distTo(p, b.points) < distTo(p, a.points) ? b : a);
+      if (Math.abs(sideOf(p, closestSeg(p, q.points))) < 1e-4) { msg('Click beside the line, not on it.', false); return; }
+      remember(); q.outside = p; changed(); return;
+    }
     if (S.countPts) {                                        // the In side of the counting line just drawn
       const pts = S.countPts;
       if (Math.abs(sideOf(p, closestSeg(p, pts))) < 1e-4) { msg('Click beside the line, not on it.', false); return; }
@@ -325,14 +429,25 @@ function ZoneEditor(root, opts) {
       if (name) { remember(); S.zone.counts = [...(S.zone.counts || []), { name, points: pts, in: p }]; }
       id('help').innerHTML = HELP[S.tool]; changed(); return;
     }
+    if (S.skipClick) { S.skipClick = false; return; }       // (the click that ends a drag)
     if (!S.draft) S.draft = { tool: S.tool, pts: [] };
     const pts = S.draft.pts;
+    if (S.tool === 'line' && pts.length >= 3 && nearPx(p, pts[0]) < 12) { pts.push([...pts[0]]); finishDraft(); return; }   // a round line: closed
     if (S.tool !== 'line' && S.tool !== 'count' && pts.length >= 3 && nearPx(p, pts[0]) < 12) { finishDraft(); return; }
     if (pts.length && nearPx(p, pts[pts.length - 1]) < 3) return;      // the second click of a double-click
     pts.push(p); draw();
   }
   function onMove(ev) {
-    const p = pointAt(ev); S.hover = S.draft ? p : null;
+    const p = pointAt(ev);
+    if (S.drag) {                                            // drawing a curved line by dragging along the wall
+      if (!S.drag.moved && nearPx(p, S.drag.start) > 8) {
+        S.drag.moved = true;
+        if (!S.draft) S.draft = { tool: 'line', pts: [] };
+        S.draft.pts.push(S.drag.start);
+      }
+      if (S.drag.moved) { const ps = S.draft.pts; if (nearPx(p, ps[ps.length - 1]) >= 10) ps.push(p); }
+    }
+    S.hover = S.draft ? p : null;
     if (S.draft) draw();
     if (S.zone) id('pointer').textContent = `Pointer: a person standing here → ${meaning(p)}`;
   }
@@ -344,16 +459,19 @@ function ZoneEditor(root, opts) {
   async function save() {
     await finishDraft();
     if (S.countPts) { msg('Click the In side of the new counting line first (or Esc to drop it).', false); return; }
-    const nr = team && !S.zone.outside && S.zone.regions.find(r => r.kind === 'near');   // side removed from the list: the outside region gives it again
-    if (nr) S.zone.outside = [nr.points.reduce((a, p) => a + p[0], 0) / nr.points.length, nr.points.reduce((a, p) => a + p[1], 0) / nr.points.length];
-    if (S.zone.line.length >= 2 && !S.zone.outside) { msg(team ? 'Draw the outside region (2) — it tells the line which side is outside.' : 'Mark the outside side first (tool “Outside side”).', false); return; }
-    if (S.zone.regions.some(r => r.kind === 'band') && S.zone.line.length < 2) { msg('A throw band needs the perimeter line (the wall top) through it.', false); return; }
+    applySides(S.zone);
+    const k = S.zone.perimeters.findIndex(q => !q.outside);
+    if (k >= 0) {                                            // not saved: said plainly, in a pop-up too (4 Dec 2026)
+      const t = `${lineName(k)} has no outside side. ${team ? 'Draw an outside region (tool 2) along it' : 'Mark its outside side (tool 2)'} — it tells the line which side is outside. Not saved yet.`;
+      msg(t, false); alert(t); return;
+    }
+    if (S.zone.regions.some(r => r.kind === 'band') && !S.zone.perimeters.length) { const t = 'A throw band needs the perimeter line (the wall top) through it. Not saved yet.'; msg(t, false); alert(t); return; }
     try {
-      const out = await apiPut(opts.zoneUrl(S.cam), S.zone);
-      S.zone = { ...empty(), ...out.zone }; S.dirty = false; S.hist = [];
+      const out = await apiPut(opts.zoneUrl(S.cam), toSave(S.zone));
+      S.zone = toEdit(out.zone); S.dirty = false; S.hist = [];
       msg(`Saved — used by the pipeline ${out.applied}.`, true); changed();
       opts.onSaved && opts.onSaved(S.cam, S.zone);
-    } catch (e) { msg(e.message, false); }
+    } catch (e) { msg(e.message, false); alert(`Not saved: ${e.message}`); }
   }
   function showEmpty(text) { const e = id('empty'); e.hidden = false; e.textContent = text; }
 
@@ -363,10 +481,11 @@ function ZoneEditor(root, opts) {
     if (!S.cam) { S.zone = empty(); showEmpty('No camera yet: cameras are added on the DeepStream page (Trinetra team).'); changed(); return; }
     try {
       const z = await apiGet(opts.zoneUrl(S.cam));
-      S.zone = { ...empty(), ...z, regions: [...(z.regions || []),
+      S.zone = { ...toEdit(z), regions: [...(z.regions || []),
         ...(z.alert || []).map((p, i) => ({ name: `Alert ${i + 1}`, kind: 'alert', points: p })),
         ...(z.ignore || []).map((p, i) => ({ name: `Ignore ${i + 1}`, kind: 'ignore', points: p }))] };
       delete S.zone.alert; delete S.zone.ignore;
+      applySides(S.zone);
     } catch (_) { S.zone = empty(); }
     showEmpty('Taking a picture from the camera…');
     const img = id('img');
@@ -428,7 +547,7 @@ function ZoneEditor(root, opts) {
     }
     const b = e.target.closest('[data-zdel]'); if (!b) return; remember();
     const k = b.dataset.zdel;
-    if (k === 'line') S.zone.line = []; else if (k === 'outside') S.zone.outside = null;
+    if (k.startsWith('p:')) S.zone.perimeters.splice(Number(k.split(':')[1]), 1);
     else if (k.startsWith('c:')) S.zone.counts.splice(Number(k.split(':')[1]), 1);
     else S.zone.regions.splice(Number(k.split(':')[1]), 1);
     changed();
@@ -437,6 +556,20 @@ function ZoneEditor(root, opts) {
   cv.addEventListener('click', onClick);
   cv.addEventListener('dblclick', (e) => { e.preventDefault(); finishDraft(); });
   cv.addEventListener('mousemove', onMove);
+  cv.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || S.tool !== 'line' || !S.cam || S.countPts || !id('name-modal').hidden) return;
+    if (S.draft && S.draft.tool !== 'line') return;
+    S.drag = { start: pointAt(e), moved: false };
+  });
+  window.addEventListener('mouseup', (e) => {
+    const d = S.drag; S.drag = null;
+    if (!d || !d.moved || !S.draft) return;
+    S.skipClick = e.target === cv;                           // (a click event follows on the picture)
+    const ps = S.draft.pts, p = pointAt(e);
+    if (nearPx(p, ps[ps.length - 1]) >= 3) ps.push(p);
+    if (ps.length >= 4 && nearPx(ps[ps.length - 1], ps[0]) < 20) ps[ps.length - 1] = [...ps[0]];   // let go at the start: round
+    finishDraft();
+  });
   cv.addEventListener('mouseleave', () => { S.hover = null; id('pointer').innerHTML = '&nbsp;'; draw(); });
   document.addEventListener('keydown', (e) => {
     if (!root.offsetParent || e.target.closest('input,select,textarea')) return;

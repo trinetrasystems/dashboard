@@ -107,12 +107,11 @@ def draw_zones(img, zone):
         cv2.polylines(img, [pts], True, col.get(r["kind"], (160, 160, 160)), 2, cv2.LINE_AA)
         x, y = pts[:, 0].min(), pts[:, 1].min()
         cv2.putText(img, r["name"], (int(x) + 4, int(y) + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2, cv2.LINE_AA)
-    line = zone.get("line") or []
-    if len(line) >= 2:
-        cv2.polylines(img, [np.array([P(p) for p in line], np.int32)], False, (0, 200, 255), 3, cv2.LINE_AA)
-    if zone.get("outside"):
-        c = P(zone["outside"]); cv2.circle(img, c, 7, (0, 200, 255), -1, cv2.LINE_AA)
-        cv2.putText(img, "OUTSIDE", (c[0] + 10, c[1] + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2, cv2.LINE_AA)
+    for q in Z.perimeters(zone):                      # every perimeter line (several since 4 Dec 2026) + its outside side
+        cv2.polylines(img, [np.array([P(p) for p in q["points"]], np.int32)], False, (0, 200, 255), 3, cv2.LINE_AA)
+        if q["outside"]:
+            c = P(q["outside"]); cv2.circle(img, c, 7, (0, 200, 255), -1, cv2.LINE_AA)
+            cv2.putText(img, "OUTSIDE", (c[0] + 10, c[1] + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2, cv2.LINE_AA)
     draw_counts(img, zone)
 
 

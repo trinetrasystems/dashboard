@@ -674,9 +674,8 @@ class Worker:
         for z in cam.layout["zones"]:
             pts = np.array([(p[0] * img.shape[1], p[1] * img.shape[0]) for p in z["points"]], np.int32)
             cv2.polylines(img, [pts], True, (132, 204, 22), 2, cv2.LINE_AA)
-        line = (cam.zone or {}).get("line") or []
-        if len(line) >= 2:
-            cv2.polylines(img, [np.array([(p[0] * img.shape[1], p[1] * img.shape[0]) for p in line], np.int32)], False,
+        for q in Z.perimeters(cam.zone or {}):        # every perimeter line (several since 4 Dec 2026)
+            cv2.polylines(img, [np.array([(p[0] * img.shape[1], p[1] * img.shape[0]) for p in q["points"]], np.int32)], False,
                           (0, 200, 255), 2, cv2.LINE_AA)
         if throw and throw.get("track"):
             cv2.polylines(img, [np.array([(x * sx, y * sy) for _f, x, y in throw["track"]], np.int32)], False, (0, 0, 255), 2, cv2.LINE_AA)

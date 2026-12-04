@@ -1084,7 +1084,7 @@ def probe_picture(uri: str, transport: str) -> Optional[str]:
 
 @router.get("/api/ds/zones/{cam}")
 def api_zone(cam: str):
-    return load_zones().get(cam) or {"line": [], "outside": None, "alert": [], "ignore": []}
+    return load_zones().get(cam) or {"line": [], "outside": None, "perimeters": [], "alert": [], "ignore": []}
 
 
 @router.put("/api/ds/zones/{cam}")

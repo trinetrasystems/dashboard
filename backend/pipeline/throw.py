@@ -102,6 +102,13 @@ def _trimmed_fit(fr, xs, ys, k, keep, xdeg=1):
     return fr, xs, ys
 
 
+def _seg_dist(x, y, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = dx * dx + dy * dy
+    t = 0.0 if L == 0 else max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / L))
+    return math.hypot(x - a[0] - t * dx, y - a[1] - t * dy)
+
+
 def crossing(sides, dirs=("in", "out")):
     """sides = [True when outside] along a track → (index of the first point after the first crossing in one of the
     directions dirs, "in" | "out") or (None, None)"""
@@ -203,11 +210,12 @@ class ThrowDetector:
         self.frame = frame
         W, H = frame
         bands = Z.regions(zone or {}, "band")
-        line = (zone or {}).get("line") or []
-        out = (zone or {}).get("outside")
-        self.ok = bool(bands and len(line) >= 2 and out)
-        self.line = [(p[0] * W, p[1] * H) for p in line]
-        self.outside = (out[0] * W, out[1] * H) if out else None
+        # every perimeter line with its outside side, in pixels (4 Dec 2026: several walls in one picture — a track is
+        # judged against the line nearest to it; one line: that line, as before)
+        self.perims = [([(p[0] * W, p[1] * H) for p in q["points"]], (q["outside"][0] * W, q["outside"][1] * H))
+                       for q in Z.perimeters(zone) if q["outside"]]
+        self.ok = bool(bands and self.perims)
+        self.line, self.outside = self.perims[0] if self.perims else ([], None)
         if not self.ok:
             self.box = None
             return
@@ -345,11 +353,19 @@ class ThrowDetector:
         self.tracks = keep
         return events
 
+    def _wall(self, pts):
+        """(line, outside) in pixels that a track [(frame, x, y)] is judged against: the perimeter line nearest to it"""
+        if len(self.perims) <= 1:
+            return self.line, self.outside
+        return min(self.perims, key=lambda q: sum(min(_seg_dist(x, y, q[0][i], q[0][i + 1]) for i in range(len(q[0]) - 1))
+                                                  for _f, x, y in pts))
+
     def _crossed_enough(self, tr):
         """early decision: crossed already and min_track_points since the crossing"""
         if len(tr["pts"]) < 2 * self.c["min_track_points"] - 1:
             return False
-        zone = {"line": self.line, "outside": self.outside}
+        line, out = self._wall(tr["pts"])
+        zone = {"line": line, "outside": out}
         cross, _d = crossing([Z.is_outside((x, y), zone) for _f, x, y in tr["pts"]], tuple(self.c["dirs"]))
         return cross is not None and len(tr["pts"]) - cross >= self.c["min_track_points"]
 
@@ -358,7 +374,7 @@ class ThrowDetector:
         if len(tr["pts"]) < 2:
             self.stats["single_spots"] += 1
             return None
-        ok, reason, m = path_test(tr["pts"], self.line, self.outside, self.c, tr["area"])
+        ok, reason, m = path_test(tr["pts"], *self._wall(tr["pts"]), self.c, tr["area"])
         if ok and tr.get("noisy", 0) > self.c["clutter_frac"] * len(tr["pts"]):   # mostly from cluttered frames (too many
             ok, reason = False, "clutter"                            # spots: grass in a gust) — chance, not a throw
         self.stats[reason] += 1
@@ -398,7 +414,7 @@ class ThrowDetector:
         cv2.polylines(band, [pts], False, (0, 0, 255), 2, cv2.LINE_AA)
         for p in pts:
             cv2.circle(band, tuple(int(v) for v in p), 3, (0, 255, 255), -1)
-        ln = np.array([(int(x - x0), int(y - y0)) for x, y in self.line], np.int32)
+        ln = np.array([(int(x - x0), int(y - y0)) for x, y in self._wall([tuple(p) for p in ev["track"]])[0]], np.int32)
         cv2.polylines(band, [ln], False, (0, 200, 255), 1, cv2.LINE_AA)
         w = top.shape[1]
         band = cv2.resize(band, (w, max(1, int(band.shape[0] * w / band.shape[1]))))
@@ -406,7 +422,8 @@ class ThrowDetector:
 
     def _crossing_point(self, ev):
         """(frame, x, y) of the track's first point on the other side of the line: the object over the wall, in the air"""
-        zone = {"line": self.line, "outside": self.outside}
+        line, out = self._wall([tuple(p) for p in ev["track"]])
+        zone = {"line": line, "outside": out}
         first = Z.is_outside(tuple(ev["track"][0][1:]), zone)
         return next(((f, x, y) for f, x, y in ev["track"] if Z.is_outside((x, y), zone) != first), tuple(ev["track"][-1]))
 
@@ -444,8 +461,8 @@ class ThrowDetector:
                     roi = img[py:py + h, px:px + w]
                     roi[m > 0] = part[:h, :w][m > 0]
         clean = img.copy()                                               # (the object, before the path is drawn on it)
-        if len(self.line) >= 2:
-            cv2.polylines(img, [np.array([P(x, y) for x, y in self.line], np.int32)], False, (0, 200, 255), 3, cv2.LINE_AA)
+        for line, _o in self.perims:
+            cv2.polylines(img, [np.array([P(x, y) for x, y in line], np.int32)], False, (0, 200, 255), 3, cv2.LINE_AA)
         pts = np.array([P(x, y) for _f, x, y in ev["track"]], np.int32)
         cv2.polylines(img, [pts], False, (0, 0, 0), 6, cv2.LINE_AA)
         cv2.polylines(img, [pts], False, (0, 0, 255), 3, cv2.LINE_AA)
@@ -592,4 +609,20 @@ if __name__ == "__main__":                                              # python
             cv2.rectangle(img, (px - x0 + 15, 420 - y0), (px - x0 + 22, 420 - y0 + 7), 10, -1)   # a hand-sized spot on him
         evs += det.feed(f, f / 30, img, [box] if f > 30 else [])
     assert not evs and det.stats["spots_on_person"] > 0, det.summary()
+    # two walls in one picture (4 Dec 2026): the throw over the horizontal wall is judged against it, whichever is first
+    far = {"points": [[0.97, 0.0], [0.97, 1.0]], "outside": [0.99, 0.5]}
+    wall = {"points": zone["line"], "outside": zone["outside"]}
+    for perims in ([far, wall], [wall, far]):
+        det = ThrowDetector({**zone, "perimeters": perims}, {"warmup": 20}, camera="test")
+        x0, y0, x1, y1 = det.box
+        base = rng.integers(90, 130, (y1 - y0, x1 - x0)).astype(np.uint8)
+        evs = []
+        for f in range(80):
+            img = cv2.add(base, rng.integers(0, 4, base.shape, dtype=np.uint8))
+            if 40 <= f < 59:
+                k = f - 40
+                cv2.circle(img, (int(500 + 22 * k - x0), int(420 + (-20 * k + 2.0 * k * k) - y0)), 4, 20, -1)
+            evs += det.feed(f, f / 30, img, [])
+        assert len(evs) == 1 and evs[0]["dir"] == "in", (perims[0], evs, det.summary())
+        assert det.review_image(evs[0]).shape[1] == 6 * det.c["crop_px"]
     print("throw self-test ok", det.summary())
