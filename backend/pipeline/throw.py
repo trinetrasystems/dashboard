@@ -45,7 +45,7 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
             "x_degree": 2, "dirs": ("in", "out"), "var_init": 0, "clutter_frac": 0.5, "stall_px": 0.5, "max_stalls": 0,
             "max_spots": 60, "max_tracks": 120, "min_path_px": 40, "stationary_after": 8, "crop_px": 96, "keep_frames": 16,
             "vehicle_ioa": 0.2, "vehicle_margin": 0.25, "min_cross_deg": 20.0, "min_across_px": 40,
-            "launch_back_frames": 4, "launch_min_points": 8}
+            "launch_back_frames": 4, "launch_min_points": 8, "deep_across_px": 120}
 # vehicle_margin (5 Dec 2026, the user, PV model live): a vehicle box is widened by this fraction of its width / height on
 # every side before the spot test — the motion at a passing vehicle's edge (a motorbike's front wheel, a tractor
 # trolley's load just outside its box) made "thrown out / in" alerts at the gate opening.
@@ -203,8 +203,9 @@ def path_test(pts, line, outside, cfg=None, areas=None):
         m["cross_deg"], m["across_px"] = round(deg, 1), round(across)
         if across < c["min_across_px"]:
             return False, "shallow", m
-        if deg < c["min_cross_deg"]:
-            return False, "parallel", m
+        if deg < c["min_cross_deg"] and across < c["deep_across_px"]:   # (5 Dec 2026) 120+ px deep over the line
+            return False, "parallel", m                                  # is over it, whatever the slant (a throw in
+                                                                         # over the pillar from the road at the side)
     return ok, reason, m
 
 
@@ -267,6 +268,19 @@ def _path_shape(pts, line, outside, c, areas=None):
     dy = [b - a for a, b in zip(ys, ys[1:]) if abs(b - a) > tiny]
     flips = lambda d: sum(1 for a, b in zip(d, d[1:]) if (a > 0) != (b > 0))
     m["x_flips"], m["y_flips"] = flips(dx), flips(dy)
+    if (m["x_flips"] > 0 or m["y_flips"] > 1) and n >= c["trim_from_points"][0]:
+        # (5 Dec 2026) one wrong spot picked up where the object passed a white pillar (no contrast for two frames) made
+        # a clean throw over the pillar a "zigzag" (recording 20261205-161007): set aside the one point that fixes it,
+        # as the fit below may (trim_from_points)
+        for j in range(1, n - 1):
+            xs2, ys2 = xs[:j] + xs[j + 1:], ys[:j] + ys[j + 1:]
+            dx2 = [b - a for a, b in zip(xs2, xs2[1:]) if abs(b - a) > tiny]
+            dy2 = [b - a for a, b in zip(ys2, ys2[1:]) if abs(b - a) > tiny]
+            if flips(dx2) == 0 and flips(dy2) <= 1:
+                pts = pts[:j] + pts[j + 1:]
+                n, xs, ys, fr = len(pts), xs2, ys2, [f for f, _x, _y in pts]
+                m.update(x_flips=0, y_flips=flips(dy2), zigzag_dropped=1)
+                break
     if m["x_flips"] > 0 or m["y_flips"] > 1:
         return False, "zigzag", m
     cx, rx = _fit(fr, xs, c["x_degree"])
