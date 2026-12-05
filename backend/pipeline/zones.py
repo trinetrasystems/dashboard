@@ -424,11 +424,31 @@ def describe(label: str, box, zone, frame_w: float, frame_h: float, climbing=Non
 
 
 
+CROSS_MARGIN = 0.03                     # a crossing's foot point must be this far (frame heights) from the line on each side
+
+
+def cross_side(foot, zone):
+    """where a foot point counts for a crossing: "out" / "in" / None (neither). 5 Dec 2026 (the user): within CROSS_MARGIN
+    of the line is neither (a box wobbling on the line), and when the camera has inside regions ("Inside" ground, drawn on
+    the DeepStream page) only a foot point IN one of them is "in" — a person behind a gate or wall whose legs are hidden
+    has the box's bottom on the line and never reaches the inside ground, a real climber lands there"""
+    q = nearest_perimeter(foot, zone or {})
+    if not q or _dist_to_line(foot, q["points"]) < CROSS_MARGIN:
+        return None
+    if is_outside(foot, zone):
+        return "out"
+    ins = regions(zone or {}, "inside")
+    if ins:
+        return "in" if any(in_polygon(foot, r["points"]) for r in ins) else None
+    return "in"
+
+
 class LineCrossing:
     """Person crossed the wall (spec §7.2 crossed_line / §7.6 person_crossed_fence): a tracked person whose foot point
     was OUTSIDE the perimeter line for `need` observations and then INSIDE for `need` observations has crossed — once per
-    track. `need` > 1 so a box wobbling on the line (detector jitter) is not a crossing. Tracks not seen for `forget_s`
-    are dropped (memory stays bounded)."""
+    track. `need` > 1 so a box wobbling on the line (detector jitter) is not a crossing; "outside" / "inside" as
+    cross_side (clear of the line; with inside regions drawn, inside = in one of them; in between changes nothing).
+    Tracks not seen for `forget_s` are dropped (memory stays bounded)."""
 
     def __init__(self, need: int = 3, forget_s: float = 10.0):
         self.need, self.forget_s = need, forget_s
@@ -444,7 +464,11 @@ class LineCrossing:
             return False
         st = self.t.get(k) or [0, 0, False, now]
         st[3] = now
-        if is_outside(foot, zone):
+        side = cross_side(foot, zone)
+        if side is None:                              # on the line / between the line and the inside ground: no change
+            self.t[k] = st
+            return False
+        if side == "out":
             if st[1]:                                 # back outside before the crossing completed: start again
                 st[0], st[1] = 0, 0
             st[0] += 1
@@ -908,6 +932,17 @@ if __name__ == "__main__":                            # python3 zones.py: self-t
     assert region_side({"name": "x", "kind": "landing", "points": [[0.75, 0.3], [0.9, 0.3], [0.9, 0.6], [0.75, 0.6]]}, zm) == "outside"
     lc = LineCrossing(need=3)                                                   # over the second wall, from outside in
     assert [lc.update("c", 3, p, zm, t) for t, p in enumerate([(0.9, 0.5)] * 3 + [(0.6, 0.5)] * 3)][-1] is True
+    # 5 Dec 2026: with an inside region, only feet in it complete a crossing; feet on the line never count
+    zg = {"line": [[0.0, 0.5], [1.0, 0.5]], "outside": [0.5, 0.2],
+          "regions": [{"name": "Inside gate", "kind": "inside", "points": [[0.0, 0.8], [1.0, 0.8], [1.0, 1.0], [0.0, 1.0]]}]}
+    lc = LineCrossing(need=3)                                                   # behind the gate, box bottom on the line
+    assert not any(lc.update("c", 4, p, zg, t) for t, p in enumerate([(0.3, 0.45)] * 3 + [(0.3, 0.51), (0.3, 0.49)] * 5 + [(0.3, 0.6)] * 5))
+    lc = LineCrossing(need=3)                                                   # climbed over and landed on the inside ground
+    assert [lc.update("c", 5, p, zg, t) for t, p in enumerate([(0.3, 0.4)] * 3 + [(0.3, 0.6)] * 4 + [(0.3, 0.9)] * 3)][-1] is True
+    lc = LineCrossing(need=3)                                                   # no inside region: clear of the line only
+    zn = {"line": zg["line"], "outside": zg["outside"]}
+    assert not any(lc.update("c", 6, p, zn, t) for t, p in enumerate([(0.3, 0.45)] * 3 + [(0.3, 0.51)] * 5))
+    assert [lc.update("c", 6, p, zn, t) for t, p in enumerate([(0.3, 0.6)] * 3)][-1] is True
     zi2 = clean({"perimeters": [{"points": L1}, {"points": L2}], "regions": [o1, i2]})      # line 2: only an inside region
     assert zi2["perimeters"][1]["outside"][0] > 0.7 and is_outside((0.9, 0.5), zi2) and not is_outside((0.6, 0.5), zi2)
     try:
