@@ -44,7 +44,7 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
             "fit_rms_per_size": 0.35, "accept_straight_line": True, "trim_from_points": (7, 10),
             "x_degree": 2, "dirs": ("in", "out"), "var_init": 0, "clutter_frac": 0.5, "stall_px": 0.5, "max_stalls": 0,
             "max_spots": 60, "max_tracks": 120, "min_path_px": 40, "stationary_after": 8, "crop_px": 96, "keep_frames": 16,
-            "vehicle_ioa": 0.2, "vehicle_margin": 0.25, "min_cross_deg": 15.0, "min_across_px": 20}
+            "vehicle_ioa": 0.2, "vehicle_margin": 0.25, "min_cross_deg": 20.0, "min_across_px": 40}
 # vehicle_margin (5 Dec 2026, the user, PV model live): a vehicle box is widened by this fraction of its width / height on
 # every side before the spot test — the motion at a passing vehicle's edge (a motorbike's front wheel, a tractor
 # trolley's load just outside its box) made "thrown out / in" alerts at the gate opening.

@@ -77,6 +77,8 @@ THROW_DIRS = {"both": ("in", "out"), "in": ("in",), "out": ("out",)}
 THROWER_WINDOW_S = 1.0                                # a person near the wall within 1 s of the throw (the user, 5 Dec 2026;
                                                       # was 60 s before it, 29 Nov 2026; the spec's person_lookback_s was 8 s)
 NEAR_KEEP_S = 120.0                                   # how long the near-wall sightings are kept (a throw is decided late)
+THROWER_NEAR_FH = 0.25                                # (5 Dec 2026, the user) the thrower's box within this many frame heights
+                                                      # of where the object crossed the line — not anyone anywhere in the region
 LANDING_EVERY_S = 1.0                                 # spec anomaly.check_interval_s
 LANDING_SHM = f"{SHM}/perimeter_landing"
 LANDING_STATE = f"{SHM}/perimeter_landing_state.json"
@@ -354,19 +356,30 @@ class App:
             except Exception as e:
                 log(f"THROW {cam}: worker error (carries on): {e!r}")
 
-    def saw_near(self, cam, t):
-        """a person near the wall in this camera's frame at monotonic time t (one entry per frame, old ones dropped)"""
+    def saw_near(self, cam, t, box=None):
+        """a person near the wall in this camera's frame at monotonic time t, box (left, top, width, height) in frame
+        pixels (old entries dropped)"""
         dq = self.near_seen.setdefault(cam, collections.deque())
-        if not dq or dq[-1] != t:
-            dq.append(t)
-        while dq and dq[0] < t - NEAR_KEEP_S:
+        dq.append((t, tuple(box) if box is not None else None))
+        while dq and dq[0][0] < t - NEAR_KEEP_S:
             dq.popleft()
 
     def thrower_at(self, cam, ev) -> bool:
         """a person near the wall AT the throw: in a frame from THROWER_WINDOW_S before its start to as long after its end"""
         t0 = ev.get("t_start", 0) - THROWER_WINDOW_S
         t1 = ev.get("t_end", ev.get("t_start", 0)) + THROWER_WINDOW_S
-        return any(t0 <= t <= t1 for t in self.near_seen.get(cam) or ())
+        cx, cy = (ev.get("crossing_xy") or (None, None))[:2]
+        reach = THROWER_NEAR_FH * MUX_H
+        for t, b in self.near_seen.get(cam) or ():
+            if not t0 <= t <= t1:
+                continue
+            if b is None or cx is None:                    # no box / no crossing point known: as before (time only)
+                return True
+            dx = max(b[0] - cx, 0.0, cx - (b[0] + b[2]))   # distance from the crossing point to the person's box
+            dy = max(b[1] - cy, 0.0, cy - (b[1] + b[3]))
+            if (dx * dx + dy * dy) ** 0.5 <= reach:        # (5 Dec 2026) the thrower stands where it went over
+                return True
+        return False
 
     def write_throw(self, cam, det, ev, wall, mode):
         self.throw_n[(cam, "throws")] += 1
@@ -749,14 +762,15 @@ class App:
                                          ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), time.monotonic()) \
                 if Z.target_of(lab) == "person" else None
             d = Z.describe(lab, b, zone, MUX_W, MUX_H, climbing=climbing)
-            if Z.target_of(lab) == "person" and self.crossing.update(   # (never in a no-detection region: zones.py)
+            if Z.target_of(lab) == "person" and not Z.on_vehicle(b, veh) and self.crossing.update(   # a rider never crosses
+                                                                                            # (5 Dec 2026); no-detection region: zones.py
                     cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone, time.monotonic()):
                 d = dict(d or {"kind": "person", "regions": [], "alert": False, "outside": False, "near": False})
                 d.update(alert=True, crossed=True, regions=d["regions"] + [Z.CROSSED_REGION])
                 log(f"CROSSED {cam}: person (track {tid}) crossed the perimeter line")
             c = Z.cls(d) if d else None
             if Z.target_of(lab) == "person" and Z.near_wall(((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone):
-                self.saw_near(cam, time.monotonic())           # a possible thrower near the wall (a throw needs one)
+                self.saw_near(cam, time.monotonic(), b)        # a possible thrower near the wall (a throw needs one)
             if Z.is_vehicle(lab) and zone.get("counts"):
                 for name, way in self.counter.update(cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone, time.monotonic()):
                     counted.append((name, way, lab, tid, b, float(o.confidence)))

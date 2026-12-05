@@ -240,6 +240,8 @@ CLIMB_STEEP_DEG = 60.0     # a perimeter segment steeper than this (degrees from
                            # "near-vertical" (a pillar edge, a wall seen end-on) …
 CLIMB_STEEP_MID = 0.5      # … there the line must run through the MIDDLE 50 % of the box's width as well (inside that
                            # lowest part): the body straddles the line, not just one edge of the box brushing past it
+CLIMB_BELOW_FRAC = 0.2     # Fix C (5 Dec 2026): at least this much of the box must hang BELOW the wall / gate top (legs on the
+                           # camera's side) — a person behind the gate / wall shows only the upper body, the box ending AT the top
 CLIMB_HOLD_S = 2.0         # Fix B: on the line (Fix A) for this long, the same tracked person → the climbing breach
 CLIMB_GAP_S = 0.6          # a gap this short in the run (a frame or two missed, the box jittering off the line) is no break
 CLIMB_ANON_R = 0.05        # a person without a track id: the same person = within this many frame heights of the last box
@@ -266,7 +268,7 @@ def _clip(a, b, rect):
 
 
 def climb_on_line(box, line, low_frac: float = CLIMB_LOW_FRAC, steep_deg: float = CLIMB_STEEP_DEG,
-                  steep_mid: float = CLIMB_STEEP_MID) -> bool:
+                  steep_mid: float = CLIMB_STEEP_MID, below_frac: float = CLIMB_BELOW_FRAC) -> bool:
     """box = (left, top, width, height) as fractions of the frame: a person box the perimeter line runs through the way a
     CLIMBER's does (5 Dec 2026, the user: the gate camera's false "climbing" alerts). Before, any box the line touched
     was a climber (box_on_line): a person walking through the open gate (the gate-top line across the head / chest) or
@@ -296,9 +298,33 @@ def climb_on_line(box, line, low_frac: float = CLIMB_LOW_FRAC, steep_deg: float 
         if not _clip(a, c, low):
             continue
         ang = math.degrees(math.atan2(abs(c[1] - a[1]), abs(c[0] - a[0]) * ASPECT))
-        if ang <= steep_deg or _clip(a, c, mid):
+        if ang > steep_deg:
+            if _clip(a, c, mid):
+                return True
+            continue
+        # Fix C (5 Dec 2026, the user: 17 of 55 alerts were people walking BEHIND the gate / the road-side wall, legs hidden):
+        # the wall top must cross the box at least below_frac of its height ABOVE the box's bottom — the climber's legs
+        # hang on the camera's side of the wall. The line's height is taken where it runs across the box (middle of the
+        # overlap). Steep segments (a pillar edge seen end-on) keep the straddle test above.
+        if _below_share((l, t, r, b), a, c) >= below_frac:
             return True
     return False
+
+
+def _below_share(rect, a, c, n: int = 11) -> float:
+    """the share of the box (left, top, right, bottom) lying BELOW the segment a–c (the camera's side of a wall top),
+    over the part of the box's width the segment spans — sampled at n columns (works for flat and diagonal walls)"""
+    l, t, r, b = rect
+    h = max(1e-9, b - t)
+    x0, x1 = max(l, min(a[0], c[0])), min(r, max(a[0], c[0]))
+    if x1 < x0 or c[0] == a[0]:
+        return 0.0
+    tot = 0.0
+    for k in range(n):
+        x = x0 + (x1 - x0) * k / (n - 1)
+        yl = a[1] + (c[1] - a[1]) * (x - a[0]) / (c[0] - a[0])
+        tot += min(h, max(0.0, b - max(yl, t)))
+    return tot / n / h
 
 
 RIDER_IOA = 0.3                                       # (5 Dec 2026) this much of a person box on a vehicle box = a rider
@@ -988,15 +1014,18 @@ if __name__ == "__main__":                            # python3 zones.py: self-t
     walker = (0.45, 0.4, 0.05, 0.4)                                            # feet at 0.8: the line across the chest
     assert box_on_line(walker, H_) and not climb_on_line(walker, H_)            # (was a climber before)
     assert climb_on_line((0.45, 0.25, 0.05, 0.35), H_)                          # line at 71 % of the box: the hips
-    assert climb_on_line((0.45, 0.32, 0.05, 0.18), H_)                          # standing on the wall top (feet on it)
+    assert not climb_on_line((0.45, 0.32, 0.05, 0.18), H_)                      # box ENDING at the wall top: behind it, legs
+                                                                                # hidden (5 Dec 2026: 17 false alerts) — or
+                                                                                # standing on it: the same picture, no longer counted
     assert not climb_on_line((0.45, 0.45, 0.05, 0.4), H_)                       # line at 12 %: hanging on by the hands
     assert describe("person", (450, 400, 50, 400), z, 1000, 1000) is None       # walking through the gate: nothing
     V_ = [[0.5, 0.0], [0.5, 1.0]]                                               # near-vertical (a pillar edge)
     assert not climb_on_line((0.48, 0.4, 0.1, 0.3), V_)                         # beside it, the box edge over it: no
     assert climb_on_line((0.46, 0.4, 0.08, 0.3), V_)                            # straddling it: yes
     D_ = [[0.78, 0.13], [0.99, 0.54]]                                           # the road-side camera's 50° wall top
-    assert climb_on_line((0.86, 0.19, 0.04, 0.12), D_) and box_on_line((0.83, 0.28, 0.04, 0.12), D_) and \
-        not climb_on_line((0.83, 0.28, 0.04, 0.12), D_)                        # legs on it: yes; only the head: no
+    assert climb_on_line((0.84, 0.18, 0.05, 0.16), D_) and box_on_line((0.83, 0.28, 0.04, 0.12), D_) and \
+        not climb_on_line((0.83, 0.28, 0.04, 0.12), D_)                        # straddling it: yes; only the head: no
+    assert not climb_on_line((0.86, 0.19, 0.04, 0.12), D_)                      # feet at the wall top: behind the wall
     zv = {"line": V_, "outside": [0.9, 0.5]}
     assert describe("person", (480, 400, 100, 300), zv, 1000, 1000)["alert"] is False
     # the pipeline's verdict wins: climbing=False → no breach even on the line, True → breach; a Boundry-object model:

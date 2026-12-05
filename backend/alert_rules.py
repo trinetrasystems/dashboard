@@ -498,6 +498,20 @@ class Engine:
                 return last
             cur_ts, cur_id = rows[-1]["ts"], rows[-1]["id"]
 
+    @staticmethod
+    def _track_dwell(conn, rule, camera, ts_local, wl, tracks, start) -> float:
+        """seconds the longest-staying of these tracked people (tracking ids) has matched the rule up to this frame —
+        looked at back to minutes + 2 min at most (longer is long enough), never before the presence's start"""
+        since = max(start, ts_local - timedelta(seconds=rule["minutes"] * 60 + 120))
+        first = {}
+        for r in conn.execute("SELECT ts, objects FROM observations WHERE camera=? AND ts>=? AND ts<=? ORDER BY ts",
+                              (camera, since.isoformat(timespec="milliseconds"), ts_local.isoformat(timespec="milliseconds"))):
+            for o in json.loads(r["objects"]):
+                k = o.get("track")
+                if k in tracks and k not in first and matches(rule, o, wl):
+                    first[k] = datetime.fromisoformat(r["ts"])
+        return max(((ts_local - t).total_seconds() for t in first.values()), default=0.0)
+
     def reset_cache(self):
         """observations deleted (data reset): forget the kept presences"""
         self._pres.clear()
@@ -521,6 +535,10 @@ class Engine:
             return self._store(conn, rule, camera, image, hit, None, 0, f"{len(hit)} {noun} in {where} (limit {rule['count']})")
         start, end = self._presence(conn, rule, camera, ts_local, wl)
         dur = (end - start).total_seconds()
+        if rule["type"] == "dwell" and rule.get("target") == "person":
+            tracks = {o["track"] for o in hit if o.get("track") is not None}
+            if tracks:                                   # (5 Dec 2026, the user) the SAME person for the time, not anyone:
+                dur = min(dur, self._track_dwell(conn, rule, camera, ts_local, wl, tracks, start))   # a busy lane is no loiterer
         if rule["type"] == "dwell" and dur < rule["minutes"] * 60:
             return None
         # this presence alerted already? (an alert whose presence started anywhere inside it — also when images came
