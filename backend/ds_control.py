@@ -660,7 +660,8 @@ def _build_one(job: Job, model: dict, plan: dict):
     how, argv = _build_argv(model, plan["size"], tmp, work)
     h, w = input_hw(model["path"])
     minutes = round(plan["minutes"] * max(1.0, h * w / (640 * 640)))    # a 960 model: ~2.25x (b2 at 960 on R36.4.2: see the log)
-    limit_s = max(minutes * 2.5, 30) * 60
+    # no time limit (user, 5 Dec 2026): a slow build is left to finish; a crash still ends it at once (BUILD_CRASH_RE,
+    # the process exit) and Stop on the page cancels it
     log_path = LOGS / f"engine_build_b{plan['size']}_{_ts()}.log"
     for old in sorted(LOGS.glob("engine_build_*.log"))[:-5]:
         old.unlink()
@@ -701,8 +702,6 @@ def _build_one(job: Job, model: dict, plan: dict):
             if how == "nvinfer" and p.poll() is not None and not done:
                 raise (LowMemory if lowmem else RuntimeError)(
                     f"the engine build stopped (exit code {p.returncode}) before the engine was saved — see {log_path.name}")
-            if time.time() - t0 > limit_s:
-                raise RuntimeError(f"the engine build took too long (over {limit_s / 60:.0f} min)")
             if time.time() - note > 60:
                 note = time.time()
                 job.log(f"... still building ({(time.time() - t0) / 60:.0f} of ~{minutes} min)")
