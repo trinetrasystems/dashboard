@@ -478,9 +478,17 @@ class App:
             if c != cam:
                 keep.append(item)
                 continue
-            if seg in (self.gate_off.get(cam) or {}):
+            off = self.gate_off.get(cam) or {}
+            if seg in off:
                 log(f"GATE {cam}: person (track {o['track']}) crossed at {g!r}, which opened within {now - t0:.0f} s: "
                     f"a walk-through, not alerted")
+                continue
+            if off:
+                # (5 Dec 2026, alert #101: a man standing behind the edge-on right gate leaf while the main gate beside
+                # it was being opened) another gate of this camera is open: anyone may walk in there unalerted anyway
+                # (by design), so a person on the line at the closed gate next to it is gate traffic, not a climber
+                log(f"GATE {cam}: person (track {o['track']}) at the closed gate {g!r} while "
+                    f"{', '.join(sorted(set(map(str, off.values()))))} is open: gate traffic, not alerted")
                 continue
             if now - t0 < GATE_HOLD_S:
                 keep.append(item)

@@ -192,7 +192,7 @@ function renderCameras() {
   const rows = camPager.slice(st.map((s, i) => [s, i]));          // the index in the full list: Edit / Remove / Draw
   $('cam-body').innerHTML = st.length ? rows.map(([s, i]) => `<tr class="${s.enabled ? '' : 'off'}">
       <td class="who-name">${escapeHtml(s.name)}</td>
-      <td class="url-cell" title="${escapeHtml(maskUri(s.uri))}">${escapeHtml(maskUri(s.uri))}</td>
+      <td class="url-cell"><span class="url-text" title="${escapeHtml(maskUri(s.uri))}">${escapeHtml(maskUri(s.uri))}</span><button class="btn sm url-copy" data-copy="${i}" title="Copy the full stream link (with the password)">Copy</button></td>
       <td class="mono">${s.uri.startsWith('file://') ? 'file' : s.transport.toUpperCase()}</td>
       <td>${s.enabled ? '<span class="tag on_desk">On</span>' : '<span class="tag">Off</span>'}</td>
       <td>${s.throw ? `<span class="tag warn">Every frame</span><div class="who-sub">thrown ${DIR_TEXT[s.throw_dir || 'both']}</div>${(S.status?.throw_no_band || []).includes(s.name) ? '<div class="who-sub" style="color:var(--red)">no throw band drawn</div>' : ''}` : '<span class="muted">off</span>'}</td>
@@ -201,6 +201,15 @@ function renderCameras() {
         <button class="btn sm" data-edit="${i}">Edit</button><button class="btn sm danger-ghost" data-del="${i}">Remove</button></td></tr>`).join('')
     : '<tr><td colspan="7" class="empty">No cameras yet — press “+ Add camera” (top right).</td></tr>';
   renderChecklist();
+}
+
+/** Copy a camera's full stream link (user + password included) — for VLC or an NVR check; the table itself shows it masked. */
+async function copyCamLink(i, btn) {
+  const uri = S.cfg.streams[i]?.uri || '';
+  if (!uri) { toast('No link for this camera'); return; }
+  const ok = await copyToClipboard(uri);
+  toast(ok ? `${S.cfg.streams[i].name}: link copied (with password)` : 'Could not copy — your browser blocked it');
+  if (ok && btn) { btn.textContent = 'Copied ✓'; setTimeout(() => { btn.textContent = 'Copy'; }, 1500); }
 }
 
 /* Add / edit a camera in 4 steps: name · how to connect (camera details → the RTSP link is built; or the link; or a test
@@ -419,8 +428,9 @@ onReady(async () => {
   // cameras
   $('cam-add').addEventListener('click', () => openCam(null));
   $('cam-body').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-edit],[data-del],[data-draw]'); if (!b) return;
-    if (b.dataset.edit) openCam(Number(b.dataset.edit));
+    const b = e.target.closest('[data-copy],[data-edit],[data-del],[data-draw]'); if (!b) return;
+    if (b.dataset.copy) copyCamLink(Number(b.dataset.copy), b);
+    else if (b.dataset.edit) openCam(Number(b.dataset.edit));
     else if (b.dataset.del) removeCam(Number(b.dataset.del));
     else { S.zcam = S.cfg.streams[Number(b.dataset.draw)].name; fillZoneCams(); showTab('zones'); }
   });

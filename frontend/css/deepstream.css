@@ -40,7 +40,9 @@
 .ds-note.warn { color: var(--amber); border-color: var(--amber-border); background: var(--amber-bg); }
 .ds-note.bad { color: var(--red); border-color: var(--red-border); background: var(--red-bg); }
 .mono { font-variant-numeric: tabular-nums; }
-.url-cell { max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.url-cell { white-space: nowrap; font-size: 15px; }
+.url-cell .url-text { display: inline-block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.url-cell .url-copy { margin-left: 8px; vertical-align: middle; }
 
 /* ─── zone editor ─── */
 .zone-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 12px 18px; border-bottom: 1px solid var(--border); }
