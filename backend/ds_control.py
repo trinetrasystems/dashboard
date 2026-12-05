@@ -60,7 +60,8 @@ ENGINE_STEP = 4                                       # engines for 4, 8, 12, 16
 SERIALIZE_RE = re.compile(r"serialize cuda engine to file:\s*(\S+)\s+successfully", re.I)
 # the build has died even when gst-launch hangs on ("Caught SIGSEGV … Spinning"): stop at once, never "still building"
 BUILD_CRASH_RE = re.compile(r"Caught SIGSEGV|Segmentation fault|buildSerializedNetwork: Error Code|Failed to build cuda engine|"
-                            r"build engine file failed|Could not find any implementation", re.I)
+                            r"build engine file failed|Could not find any implementation|FAILED TensorRT\.trtexec|"
+                            r"Building engine failed", re.I)
 LOWMEM_RE = re.compile(r"Device memory is insufficient", re.I)
 # Automatic restart (as Workplace Analytics, 19 Nov 2026): a stop nobody asked for → started again at once; after a
 # memory (safety) stop RESTART_SETTLE_S later; still short of RESTART_MIN_GB FREE_MEM_AFTER_S after the stop → memory is
@@ -587,28 +588,85 @@ def free_file_cache(job: Job):
         job.log(f"NOTE: could not ask the host to free the file cache ({e})")
 
 
-def build_engine(job: Job, model: dict, plan: dict):
-    """as Workplace Analytics: the pipeline stopped, one video, nvinfer with batch N writes the engine; renamed when done"""
+class LowMemory(RuntimeError):
+    """the build died for lack of TensorRT working memory (a smaller batch may still build)"""
+
+
+def input_name(onnx_path: str) -> str:
+    try:
+        import onnx
+        return onnx.load(onnx_path, load_external_data=False).graph.input[0].name or "input"
+    except Exception:
+        return "input"
+
+
+def build_engine(job: Job, model: dict, plan: dict, cameras: Optional[int] = None) -> dict:
+    """Builds the FP16 TensorRT engine; returns the plan actually built.
+    5 Dec 2026 (J-Hyderabad, L4T R36.4.2): TensorRT there gets only ~10-220 MB of working memory while it tries layer
+    options (EPMS on R36.4.7: plenty) - a 640 model still builds, a 960 model for 4 cameras does not (layer 2 needs
+    >= 98 MB: "Error Code 10: Could not find any implementation" → SIGSEGV). So: (1) trtexec with an explicit 2 GB
+    workspace (the DeepStream-Yolo library never sets one on TensorRT 10; nvinfer's workspace-size does not reach it),
+    (2) the file cache freed + memory compacted first (host perimeter-dropcache), (3) when the engine for N (a multiple
+    of 4) cameras dies for lack of memory, the engine for the exact camera count is built instead (half the memory for
+    2 cameras); a larger engine is tried again only when cameras are added."""
     h = host_health()
     if h["mem_available_gb"] < 2.5:
         raise RuntimeError(f"only {h['mem_available_gb']} GB RAM available (< 2.5 GB) - not building")
     free_file_cache(job)
+    try:
+        _build_one(job, model, plan)
+        return plan
+    except LowMemory as e:
+        n = max(1, int(cameras or plan["size"]))
+        if n >= plan["size"]:
+            raise RuntimeError(f"{e} — this Jetson has too little TensorRT memory for this model even for {n} camera(s): "
+                               f"use a 640 model or update the Jetson's system (L4T)") from None
+        stem = Path(model["name"]).stem
+        small = {**plan, "size": n, "file": str(ENGINES / f"{stem}_b{n}_gpu0_fp16.engine"), "minutes": round(6 + n)}
+        job.log(f"too little TensorRT memory on this Jetson for a {plan['size']}-camera engine of {model['name']} — "
+                f"building it for the {n} camera(s) in use instead")
+        free_file_cache(job)
+        try:
+            _build_one(job, model, small)
+        except LowMemory as e2:
+            raise RuntimeError(f"{e2} — even for {n} camera(s): use a 640 model or update the Jetson's system (L4T)") from None
+        return small
+
+
+def _build_argv(model: dict, size: int, target_tmp: Path, work: Path) -> tuple:
+    """trtexec (explicit workspace) when the image has it, else the Workplace Analytics way (gst-launch + nvinfer)"""
+    trt = shutil.which("trtexec") or ("/usr/src/tensorrt/bin/trtexec" if Path("/usr/src/tensorrt/bin/trtexec").is_file() else None)
+    if trt:
+        h, w = input_hw(model["path"])
+        name = input_name(model["path"])
+        return "trtexec", [trt, f"--onnx={model['path']}", "--fp16", f"--minShapes={name}:1x3x{h}x{w}",
+                           f"--optShapes={name}:{size}x3x{h}x{w}", f"--maxShapes={name}:{size}x3x{h}x{w}",
+                           f"--memPoolSize=workspace:{BUILD_WORKSPACE_MB}M", "--skipInference", f"--saveEngine={target_tmp}"]
+    (work / "build_infer.txt").write_text(pgie_text(model, str(target_tmp.with_suffix("")), size, 0.4))
+    return "nvinfer", ["gst-launch-1.0", "-e", "uridecodebin", f"uri=file://{BUILD_VIDEO}", "!", "m.sink_0", "nvstreammux",
+                       "name=m", "batch-size=1", "width=1920", "height=1080", "!", "nvinfer",
+                       f"config-file-path={work / 'build_infer.txt'}", f"batch-size={size}", "!", "fakesink", "sync=false"]
+
+
+def _build_one(job: Job, model: dict, plan: dict):
     ENGINES.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     work = ENGINES / "build_tmp"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
     target = Path(plan["file"])
-    (work / "build_infer.txt").write_text(pgie_text(model, str(target), plan["size"], 0.4))   # all classes: same engine
-    argv = ["gst-launch-1.0", "-e", "uridecodebin", f"uri=file://{BUILD_VIDEO}", "!", "m.sink_0", "nvstreammux", "name=m",
-            "batch-size=1", "width=1920", "height=1080", "!", "nvinfer", f"config-file-path={work / 'build_infer.txt'}",
-            f"batch-size={plan['size']}", "!", "fakesink", "sync=false"]
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    how, argv = _build_argv(model, plan["size"], tmp, work)
     log_path = LOGS / f"engine_build_b{plan['size']}_{_ts()}.log"
     for old in sorted(LOGS.glob("engine_build_*.log"))[:-5]:
         old.unlink()
-    job.log(f"building the FP16 TensorRT engine of {model['name']} for {plan['size']} cameras (one-time, ~{plan['minutes']} min)")
-    t0, pos, note, done, lowmem = time.time(), 0, time.time(), None, 0
+    job.log(f"building the FP16 TensorRT engine of {model['name']} for {plan['size']} cameras with {how} "
+            f"(one-time, ~{plan['minutes']} min)")
+    t0, pos, note, done, lowmem, passed = time.time(), 0, time.time(), None, 0, False
     with open(log_path, "w") as f:
+        f.write("$ " + " ".join(argv) + "\n")
+        f.flush()
         p = subprocess.Popen(argv, cwd=work, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         while True:
@@ -620,19 +678,26 @@ def build_engine(job: Job, model: dict, plan: dict):
                 m = SERIALIZE_RE.search(line)
                 if m:
                     done = Path(m.group(1)) if Path(m.group(1)).is_absolute() else work / m.group(1)
+                if "PASSED TensorRT.trtexec" in line:
+                    passed = True
                 if LOWMEM_RE.search(line):
                     lowmem += 1
-                    if lowmem == 1:
-                        job.log(f"NOTE: TensorRT reports too little free GPU memory ({mem_free_gb()} GB free) — it may fail")
-                if BUILD_CRASH_RE.search(line) and not done:
-                    why = " (too little free GPU memory)" if lowmem else ""
-                    raise RuntimeError(f"the engine build crashed{why}: {line.strip()[-160:]} — see {log_path.name}")
-            if done and done.is_file():
+                if BUILD_CRASH_RE.search(line) and not done and not passed:
+                    msg = f"the engine build failed: {line.strip()[-160:]} — see {log_path.name}"
+                    raise (LowMemory if lowmem else RuntimeError)(msg)
+            if how == "trtexec" and p.poll() is not None:
+                if p.returncode == 0 and passed and tmp.is_file() and tmp.stat().st_size > 0:
+                    done = tmp
+                    break
+                raise (LowMemory if lowmem else RuntimeError)(
+                    f"the engine build stopped (exit code {p.returncode}) before the engine was saved — see {log_path.name}")
+            if how == "nvinfer" and done and done.is_file():
                 break
             if job.cancel:
                 raise RuntimeError("stopped by the user during the engine build")
-            if p.poll() is not None and not done:
-                raise RuntimeError(f"the engine build stopped (exit code {p.returncode}) before the engine was saved — see {log_path.name}")
+            if how == "nvinfer" and p.poll() is not None and not done:
+                raise (LowMemory if lowmem else RuntimeError)(
+                    f"the engine build stopped (exit code {p.returncode}) before the engine was saved — see {log_path.name}")
             if time.time() - t0 > plan["minutes"] * 2.5 * 60:
                 raise RuntimeError("the engine build took too long")
             if time.time() - note > 60:
@@ -649,8 +714,10 @@ def build_engine(job: Job, model: dict, plan: dict):
             except OSError:
                 pass
             p.wait()
-    tmp = target.with_name(target.name + ".tmp")
-    shutil.move(str(done), str(tmp))
+        if not done:
+            tmp.unlink(missing_ok=True)
+    if done != tmp:
+        shutil.move(str(done), str(tmp))
     os.sync()
     os.replace(tmp, target)
     shutil.rmtree(work, ignore_errors=True)
@@ -712,7 +779,7 @@ def do_start(job: Job):
     if pid_alive():
         stop_pipeline(job.log)
     if not Path(plan["file"]).is_file():
-        build_engine(job, model, plan)
+        plan = build_engine(job, model, plan, len(streams))
     else:
         job.log(f"engine ready: {Path(plan['file']).name}")
     if job.cancel:
@@ -741,7 +808,7 @@ def do_build(job: Job):
     was = pid_alive()
     if was:
         stop_pipeline(job.log)
-    build_engine(job, model, plan)
+    plan = build_engine(job, model, plan, len(streams))
     if was and intent():
         write_run_configs(cfg, streams, model, plan)
         launch()

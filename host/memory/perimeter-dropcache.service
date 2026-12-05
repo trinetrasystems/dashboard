@@ -3,6 +3,6 @@ Description=Perimeter: free the Linux file cache (TensorRT on a Jetson counts th
 
 [Service]
 Type=oneshot
-# the request first (so the path unit does not fire again), then write out dirty pages, then drop the clean cache:
-# nothing on disk changes, only the RAM copy of files read earlier is let go
-ExecStart=/bin/sh -c 'rm -f {{DATA}}/ds/run/drop_caches.request; sync; echo 3 > /proc/sys/vm/drop_caches; date +%%s > {{DATA}}/ds/run/drop_caches.done'
+# the request first (so the path unit does not fire again), then write out dirty pages, drop the clean cache and compact
+# memory (TensorRT needs large free blocks): nothing on disk changes, only the RAM copy of files read earlier is let go
+ExecStart=/bin/sh -c 'rm -f {{DATA}}/ds/run/drop_caches.request; sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory; date +%%s > {{DATA}}/ds/run/drop_caches.done'
