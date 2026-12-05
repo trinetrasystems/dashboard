@@ -58,6 +58,10 @@ CAM_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")          # the dashboard's file nam
 MAX_CAMERAS = 16
 ENGINE_STEP = 4                                       # engines for 4, 8, 12, 16 cameras: adding one camera rarely rebuilds
 SERIALIZE_RE = re.compile(r"serialize cuda engine to file:\s*(\S+)\s+successfully", re.I)
+# the build has died even when gst-launch hangs on ("Caught SIGSEGV … Spinning"): stop at once, never "still building"
+BUILD_CRASH_RE = re.compile(r"Caught SIGSEGV|Segmentation fault|buildSerializedNetwork: Error Code|Failed to build cuda engine|"
+                            r"build engine file failed|Could not find any implementation", re.I)
+LOWMEM_RE = re.compile(r"Device memory is insufficient", re.I)
 # Automatic restart (as Workplace Analytics, 19 Nov 2026): a stop nobody asked for → started again at once; after a
 # memory (safety) stop RESTART_SETTLE_S later; still short of RESTART_MIN_GB FREE_MEM_AFTER_S after the stop → memory is
 # freed once (a stray pipeline, stale helpers, the page cache); max MAX_RESTARTS_PER_HOUR — after that once every
@@ -549,11 +553,40 @@ def start_job(action: str, fn) -> Job:
     return job
 
 
+def mem_free_gb() -> float:
+    mem = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/meminfo") if ":" in l}
+    return round(mem.get("MemFree", 0) / 1048576, 2)
+
+
+def free_file_cache(job: Job):
+    """On a Jetson the CPU and GPU share the RAM and TensorRT counts the Linux file cache as used: with GBs of cache it
+    sees ~0.3 GB free, skips every tactic and fails (5 Dec 2026, a 960 model). The host unit perimeter-dropcache.path
+    (host/memory) frees the cache when this request file appears; without it (a laptop, an older install) the build
+    goes on as before."""
+    req, done = RUN / "drop_caches.request", RUN / "drop_caches.done"
+    before = mem_free_gb()
+    try:
+        RUN.mkdir(parents=True, exist_ok=True)
+        t = time.time()
+        req.write_text(f"{t:.0f}\n")
+        for _ in range(60):                           # up to 30 s (a sync can take a moment)
+            time.sleep(0.5)
+            if not req.exists() and done.is_file() and done.stat().st_mtime >= t - 1:
+                time.sleep(0.5)
+                job.log(f"file cache freed: {before} → {mem_free_gb()} GB free memory for TensorRT")
+                return
+        req.unlink(missing_ok=True)
+        job.log(f"NOTE: the host did not free the file cache (perimeter-dropcache not installed) — {before} GB free memory")
+    except OSError as e:
+        job.log(f"NOTE: could not ask the host to free the file cache ({e})")
+
+
 def build_engine(job: Job, model: dict, plan: dict):
     """as Workplace Analytics: the pipeline stopped, one video, nvinfer with batch N writes the engine; renamed when done"""
     h = host_health()
     if h["mem_available_gb"] < 2.5:
         raise RuntimeError(f"only {h['mem_available_gb']} GB RAM available (< 2.5 GB) - not building")
+    free_file_cache(job)
     ENGINES.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     work = ENGINES / "build_tmp"
@@ -568,7 +601,7 @@ def build_engine(job: Job, model: dict, plan: dict):
     for old in sorted(LOGS.glob("engine_build_*.log"))[:-5]:
         old.unlink()
     job.log(f"building the FP16 TensorRT engine of {model['name']} for {plan['size']} cameras (one-time, ~{plan['minutes']} min)")
-    t0, pos, note, done = time.time(), 0, time.time(), None
+    t0, pos, note, done, lowmem = time.time(), 0, time.time(), None, 0
     with open(log_path, "w") as f:
         p = subprocess.Popen(argv, cwd=work, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
     try:
@@ -581,6 +614,13 @@ def build_engine(job: Job, model: dict, plan: dict):
                 m = SERIALIZE_RE.search(line)
                 if m:
                     done = Path(m.group(1)) if Path(m.group(1)).is_absolute() else work / m.group(1)
+                if LOWMEM_RE.search(line):
+                    lowmem += 1
+                    if lowmem == 1:
+                        job.log(f"NOTE: TensorRT reports too little free GPU memory ({mem_free_gb()} GB free) — it may fail")
+                if BUILD_CRASH_RE.search(line) and not done:
+                    why = " (too little free GPU memory)" if lowmem else ""
+                    raise RuntimeError(f"the engine build crashed{why}: {line.strip()[-160:]} — see {log_path.name}")
             if done and done.is_file():
                 break
             if job.cancel:

@@ -1,0 +1,8 @@
+[Unit]
+Description=Perimeter: free the file cache when the dashboard asks (before a TensorRT engine build)
+
+[Path]
+PathExists={{DATA}}/ds/run/drop_caches.request
+
+[Install]
+WantedBy=multi-user.target
