@@ -80,6 +80,9 @@ THROWER_WINDOW_S = 1.0                                # a person near the wall w
 NEAR_KEEP_S = 120.0                                   # how long the near-wall sightings are kept (a throw is decided late)
 THROWER_NEAR_FH = 0.25                                # (5 Dec 2026, the user) the thrower's box within this many frame heights
 THROWER_REACH_H = 2.0                                  # … or within 2× the person's own box height
+THROWER_BACK_F = 25                                   # (5 Dec 2026) … or the throw's arc, followed BACK up to 25 frames (1 s)
+THROWER_ARC_PX = 0.10                                 # before it was first seen, passes within max(his box height, 0.10 frame
+                                                      # heights) of his box (a high throw over the gate lands far from him)
                                                       # of where the object crossed the line — not anyone anywhere in the region
 LANDING_EVERY_S = 1.0                                 # spec anomaly.check_interval_s
 LANDING_SHM = f"{SHM}/perimeter_landing"
@@ -142,6 +145,32 @@ def draw_counts(img, zone, hit=None):
         tx, ty = tuple(int(v) for v in m + n * 1.25)
         cv2.putText(img, f"{c['name']} IN", (tx - 20, ty + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
         cv2.putText(img, f"{c['name']} IN", (tx - 20, ty + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, COUNT_COL, 1, cv2.LINE_AA)
+
+
+def back_arc(track, frames=THROWER_BACK_F):
+    """(5 Dec 2026, the user's throw over the closed main gate: it crossed the line ~350 px from where he stood) the
+    throw's path followed BACK in time: x straight, y a parabola (gravity) fitted to the seen points → the points up to
+    `frames` frames before it was first seen, or None (too few points / not falling like a throw)"""
+    try:
+        if not track or len(track) < 5:
+            return None
+        f = np.array([p[0] for p in track], float); x = np.array([p[1] for p in track], float)
+        y = np.array([p[2] for p in track], float)
+        t = f - f[0]
+        ax, ay = np.polyfit(t, x, 1), np.polyfit(t, y, 2)
+        if ay[0] <= 0:                                     # not pulled down: no throw arc to follow back
+            return None
+        ts = np.arange(-frames, 1, dtype=float)
+        return np.stack([np.polyval(ax, ts), np.polyval(ay, ts)], 1)
+    except Exception:
+        return None
+
+
+def arc_near(arc, b, tol) -> bool:
+    """any point of the arc within tol pixels of box b (l, t, w, h)"""
+    dx = np.maximum(np.maximum(b[0] - arc[:, 0], arc[:, 0] - (b[0] + b[2])), 0.0)
+    dy = np.maximum(np.maximum(b[1] - arc[:, 1], arc[:, 1] - (b[1] + b[3])), 0.0)
+    return bool((dx * dx + dy * dy).min() <= tol * tol)
 
 
 class App:
@@ -374,6 +403,7 @@ class App:
         t1 = ev.get("t_end", ev.get("t_start", 0)) + THROWER_WINDOW_S
         cx, cy = (ev.get("crossing_xy") or (None, None))[:2]
         reach = THROWER_NEAR_FH * MUX_H
+        arc = back_arc(ev.get("track"))
         for t, b in self.near_seen.get(cam) or ():
             if not t0 <= t <= t1:
                 continue
@@ -385,6 +415,8 @@ class App:
             # THROWER_REACH_H of his own height (a person close to the camera is big and throws from further away:
             # the road-side camera's thrower stood ~400 px from the wall top — the user's throw test)
             if (dx * dx + dy * dy) ** 0.5 <= max(reach, THROWER_REACH_H * b[3]):
+                return True
+            if arc is not None and arc_near(arc, b, max(b[3], THROWER_ARC_PX * MUX_H)):
                 return True
         return False
 
