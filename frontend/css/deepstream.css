@@ -218,3 +218,6 @@
 [data-ze="name-form"] label.check input[type="checkbox"] { width: 24px; height: 24px; margin-top: 1px; padding: 0; flex: none;
   accent-color: var(--primary); cursor: pointer; }
 [data-ze="name-form"] label.check { color: var(--text); cursor: pointer; }
+/* zone editor: ✎ Edit (5 Dec 2026) */
+.zone-acts { display: inline-flex; gap: 4px; flex-shrink: 0; }
+.zone-item.editing { outline: 2px solid var(--primary); outline-offset: -1px; background: rgba(59,130,246,.08); }

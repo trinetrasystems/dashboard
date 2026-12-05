@@ -35,9 +35,10 @@ function ZoneEditor(root, opts) {
     ignore: '<b>No-detection region</b> (only if needed) — stops false alerts from a place you do not watch: a road, a neighbour\'s plot, a moving tree. Nothing there ever alerts — no person or object, no person on the line, no throw, no landing / left object. Click its corners, close it, name it.',
     count: '<b>Counting line</b> (Vehicles tab) — a line across the road or the gate where vehicles pass. Click its two ends (more points for a bend); <b>double-click</b> or <b>Enter</b> to finish. Then <b>click the In side</b>: a vehicle crossing the line towards that side counts <b>In</b>, the other way <b>Out</b>. Draw it where every vehicle passes fully in view, not at the picture\'s edge; parked vehicles are never counted.',
     countIn: '<b>Counting line — In side</b>: click once on the side vehicles go TO when they come <b>in</b>.',
+    edit: '<b>✎ Edit</b> — change what is already drawn. <b>Click</b> a region or line on the picture (or ✎ in the list) to pick it. Then: <b>drag a corner</b> to move it · <b>drag inside</b> the region (or along the line) to move all of it · <b>drag a small +</b> (between two corners) to add a corner · <b>double-click a corner</b> to remove it. Undo (Ctrl+Z) steps back. <b>Save</b> when done.',
     watch: '<b>Watch region</b> (rarely needed) — a special place for a custom rule (Alerts → Alert settings → Custom rules, Trinetra team), e.g. “a vehicle at the gate for 30 min”. On its own it does nothing. Click its corners, close it, name it.',
   };
-  const S = { cam: null, zone: null, draft: null, tool: null, hist: [], dirty: false, hover: null, countPts: null, drag: null, skipClick: false };
+  const S = { cam: null, zone: null, draft: null, tool: null, hist: [], dirty: false, hover: null, countPts: null, drag: null, skipClick: false, sel: null, ed: null };
   const LINE_MAX = 50, MAX_GROUND = 6;                       // the server's limits (zones.clean)
   const thin = (pts) => pts.length <= LINE_MAX ? pts                                  // a dragged line: at most 50 points
     : [...Array(LINE_MAX).keys()].map(i => pts[Math.round(i * (pts.length - 1) / (LINE_MAX - 1))]);
@@ -74,6 +75,7 @@ function ZoneEditor(root, opts) {
         ${team ? '<button data-tool="count" title="Vehicles tab: count vehicles In / Out over a line">Counting line</button>' : ''}
         ${team ? '<button data-tool="gate" title="A gate in the wall: while it is open its line raises no alert">Gate</button>' : ''}
       </div>
+      <div class="seg zone-tools zone-edit-tool"><button data-tool="edit" title="Move the corners of a region or line already drawn, or move all of it">✎ Edit</button></div>
       <button class="btn sm" data-ze="undo" title="Remove the last point (Ctrl+Z)">Undo</button>
       <button class="btn sm danger-ghost" data-ze="clear">Clear all</button>
       <span class="spacer" style="flex:1"></span>
@@ -294,6 +296,15 @@ function ZoneEditor(root, opts) {
       const pts = S.hover ? [...S.draft.pts, S.hover] : S.draft.pts;
       poly(pts, null, COL.draft, false, [6, 4]); dots(S.draft.pts, COL.draft);
     }
+    if (S.tool === 'edit' && S.sel && S.zone && editable(S.sel)) {          // the shape being edited: its corners + "add" handles
+      const pts = shapePts(S.sel), col = selColour(S.sel);
+      poly(pts, null, '#fff', S.sel.t === 'r', [5, 4]);
+      midHandles(S.sel, pts).forEach(m => { const [x, y] = P(m.p);
+        ctx.beginPath(); ctx.arc(x, y, 6 * r, 0, 7); ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fill(); ctx.lineWidth = 1.2 * r; ctx.strokeStyle = '#000'; ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x - 3.5 * r, y); ctx.lineTo(x + 3.5 * r, y); ctx.moveTo(x, y - 3.5 * r); ctx.lineTo(x, y + 3.5 * r); ctx.lineWidth = 1.6 * r; ctx.stroke(); });
+      pts.forEach(p => { const [x, y] = P(p), h = 6 * r;
+        ctx.fillStyle = '#fff'; ctx.fillRect(x - h, y - h, 2 * h, 2 * h); ctx.lineWidth = 2.5 * r; ctx.strokeStyle = col; ctx.strokeRect(x - h, y - h, 2 * h, 2 * h); });
+    }
   }
   function arrow(ctx, x1, y1, x2, y2, col, r) {
     ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.strokeStyle = col; ctx.lineWidth = 2.5 * r; ctx.stroke();
@@ -305,26 +316,28 @@ function ZoneEditor(root, opts) {
   function renderList() {
     const z = S.zone || empty(), rows = [];
     if (!z.perimeters.length) rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.line}"></span>Perimeter line · <i>not drawn</i></span></div>`);
-    z.perimeters.forEach((q, k) => rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.line}"></span>${lineName(k)} · ${q.points.length} points ·
+    const on = (t, i) => (S.tool === 'edit' && S.sel && S.sel.t === t && S.sel.i === i ? ' editing' : '');
+    const pen = (t, i) => `<button class="btn sm" data-zedit="${t}:${i}" title="Edit: move its corners or all of it">✎</button>`;
+    z.perimeters.forEach((q, k) => rows.push(`<div class="zone-item${on('p', k)}"><span><span class="sw" style="background:${COL.line}"></span>${lineName(k)} · ${q.points.length} points ·
       ${q.outside ? 'outside side set' : `<b class="bad-text">no outside side — ${team ? 'draw an outside region (2) along it' : 'mark the outside side (2)'}</b>`}</span>
-      <button class="btn sm danger-ghost" data-zdel="p:${k}" title="Delete this line">✕</button></div>`));
+      <span class="zone-acts">${pen('p', k)}<button class="btn sm danger-ghost" data-zdel="p:${k}" title="Delete this line">✕</button></span></div>`));
     z.regions.forEach((rg, i) => {
       const locked = !team && TEAM_KINDS.includes(rg.kind);           // the team's: shown, not changed here
       const hasG = ['near', 'inside'].includes(rg.kind);
-      rows.push(`<div class="zone-item${hasG ? ' has-ground' : ''}"><span><span class="sw" style="background:${COL[rg.kind] || '#999'}"></span>
+      rows.push(`<div class="zone-item${hasG ? ' has-ground' : ''}${on('r', i)}"><span><span class="sw" style="background:${COL[rg.kind] || '#999'}"></span>
       ${locked ? `<b>${escapeHtml(rg.name)}</b>` : `<button class="link-btn" data-zren="${i}" title="Rename">${escapeHtml(rg.name)}</button>`}
       · ${SHORT[rg.kind] || rg.kind} · ${rg.points.length} corners${locked ? ' · <span class="muted">set by Trinetra</span>' : ''}</span>
-      ${locked ? '' : `<button class="btn sm danger-ghost" data-zdel="r:${i}" title="Delete">✕</button>`}
+      ${locked ? '' : `<span class="zone-acts">${pen('r', i)}<button class="btn sm danger-ghost" data-zdel="r:${i}" title="Delete">✕</button></span>`}
       ${hasG ? `<label class="zone-ground${rg.ground ? ' on' : ''}${locked ? ' locked' : ''}"${locked ? ' title="Set by Trinetra — cannot be changed here"' : ''}>
         <input type="checkbox" data-zground="${i}"${rg.ground ? ' checked' : ''}${locked ? ' disabled' : ''}>
         <span class="zg-text"><b>Watch for objects left here:</b> <span class="zg-state">${rg.ground ? 'ON' : 'OFF'}</span>
         <small>Unattended object alert: anything left or thrown here. ${locked ? 'Set by Trinetra — cannot be changed here.' : 'Turn OFF for a road, a busy path or parked vehicles.'}</small></span></label>` : ''}</div>`);
     });
     (z.counts || []).forEach((c, i) => {
-      rows.push(`<div class="zone-item"><span><span class="sw" style="background:${COL.count}"></span>
+      rows.push(`<div class="zone-item${on('c', i)}"><span><span class="sw" style="background:${COL.count}"></span>
       ${team ? `<button class="link-btn" data-zcren="${i}" title="Rename">${escapeHtml(c.name)}</button>` : `<b>${escapeHtml(c.name)}</b>`}
       · counting line · ${c.points.length} points${team ? '' : ' · <span class="muted">set by Trinetra</span>'}</span>
-      ${team ? `<span><button class="btn sm" data-zcflip="${i}" title="Swap In and Out">⇄ In / Out</button>
+      ${team ? `<span class="zone-acts"><button class="btn sm" data-zcflip="${i}" title="Swap In and Out">⇄ In / Out</button>${pen('c', i)}
       <button class="btn sm danger-ghost" data-zdel="c:${i}" title="Delete">✕</button></span>` : ''}</div>`);
     });
     const tl = groundTiles(z);
@@ -414,11 +427,14 @@ function ZoneEditor(root, opts) {
   function setTool(t) {
     finishDraft(); S.countPts = null;
     S.tool = S.tool === t ? null : t;
+    if (S.tool !== 'edit') S.sel = null;
     root.querySelectorAll('.zone-tools button').forEach(b => b.classList.toggle('active', b.dataset.tool === S.tool));
-    id('help').innerHTML = HELP[S.tool];
+    id('canvas').style.touchAction = S.tool === 'edit' ? 'none' : '';
+    id('canvas').style.cursor = '';
+    editHelp(); renderList(); draw();
   }
   async function onClick(ev) {
-    if (!S.tool || !S.cam || !id('name-modal').hidden) return;
+    if (!S.tool || S.tool === 'edit' || !S.cam || !id('name-modal').hidden) return;
     const p = pointAt(ev);
     if (S.tool === 'outside') {                              // (client editor) the outside side of the nearest line
       const ps = S.zone.perimeters;
@@ -453,6 +469,7 @@ function ZoneEditor(root, opts) {
       }
       if (S.drag.moved) { const ps = S.draft.pts; if (nearPx(p, ps[ps.length - 1]) >= 10) ps.push(p); }
     }
+    if (S.tool === 'edit' && !S.ed) editCursor(p);
     S.hover = S.draft ? p : null;
     if (S.draft) draw();
     if (S.zone) id('pointer').textContent = `Pointer: a person standing here → ${meaning(p)}`;
@@ -460,7 +477,9 @@ function ZoneEditor(root, opts) {
   function undo() {
     if (S.draft && S.draft.pts.length) { S.draft.pts.pop(); if (!S.draft.pts.length) S.draft = null; draw(); return; }
     if (!S.hist.length) return;
-    S.zone = JSON.parse(S.hist.pop()); S.dirty = true; changed();
+    S.zone = JSON.parse(S.hist.pop()); S.dirty = true;
+    if (S.sel && !editable(S.sel)) S.sel = null;
+    changed();
   }
   async function save() {
     await finishDraft();
@@ -483,7 +502,7 @@ function ZoneEditor(root, opts) {
 
   async function open(cam, refresh = false) {
     if (S.dirty && cam !== S.cam && !confirm('The zones of this camera are not saved. Leave them?')) { id('cam').value = S.cam; return; }
-    S.cam = cam || S.cam; S.draft = null; S.dirty = false; S.hist = []; id('msg').textContent = '';
+    S.cam = cam || S.cam; S.draft = null; S.dirty = false; S.hist = []; S.sel = null; S.ed = null; id('msg').textContent = '';
     if (!S.cam) { S.zone = empty(); showEmpty('No camera yet: cameras are added on the DeepStream page (Trinetra team).'); changed(); return; }
     try {
       const z = await apiGet(opts.zoneUrl(S.cam));
@@ -511,6 +530,112 @@ function ZoneEditor(root, opts) {
     sel.value = S.cam || '';
   }
 
+  /* ─── edit: change what is already drawn (5 Dec 2026) — drag a corner, drag the whole shape, drag a + to add a corner,
+     double-click a corner to remove it. One Undo step per drag. Client editor: only its own regions + the perimeter line. ─── */
+  const editable = (s) => !!s && (s.t === 'r' ? !!S.zone.regions[s.i] && (team || !TEAM_KINDS.includes(S.zone.regions[s.i].kind))
+                                 : s.t === 'p' ? !!S.zone.perimeters[s.i] : team && !!(S.zone.counts || [])[s.i]);
+  const shapePts = (s) => s.t === 'r' ? S.zone.regions[s.i].points : s.t === 'p' ? S.zone.perimeters[s.i].points : S.zone.counts[s.i].points;
+  const selColour = (s) => s.t === 'r' ? (COL[S.zone.regions[s.i].kind] || '#999') : s.t === 'p' ? COL.line : COL.count;
+  const selName = (s) => s.t === 'r' ? `${KIND[S.zone.regions[s.i].kind] || 'Region'} “${escapeHtml(S.zone.regions[s.i].name)}”`
+                       : s.t === 'p' ? lineName(s.i) : `Counting line “${escapeHtml(S.zone.counts[s.i].name)}”`;
+  const isClosed = (s, pts) => s.t !== 'r' && pts.length >= 4 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1];
+  const cl = (v) => r5(Math.min(1, Math.max(0, v)));
+  function editHelp() {
+    id('help').innerHTML = HELP[S.tool] + (S.tool === 'edit' ? (S.sel && S.zone && editable(S.sel)
+      ? `<br><b>Editing: ${selName(S.sel)}</b> · ${shapePts(S.sel).length} ${S.sel.t === 'r' ? 'corners' : 'points'} · Esc = pick another`
+      : '<br><b>Nothing picked yet</b> — click a region or a line on the picture.') : '');
+  }
+  function midHandles(s, pts) {                              // the middle of each side: drag it to add a corner there
+    const n = pts.length, sides = s.t === 'r' ? n : n - 1, out = [];
+    if (n >= 50) return out;                                 // the server's limit: 50 points
+    for (let k = 0; k < sides; k++) { const a = pts[k], b = pts[(k + 1) % n]; out.push({ at: k + 1, p: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }); }
+    return out;
+  }
+  function pxToLine(p, pts) {                                // pixels on screen from p to a polyline
+    const rc = id('canvas').getBoundingClientRect(), W = rc.width, H = rc.height; let best = Infinity;
+    for (let k = 0; k < pts.length - 1; k++) {
+      const ax = pts[k][0] * W, ay = pts[k][1] * H, dx = pts[k + 1][0] * W - ax, dy = pts[k + 1][1] * H - ay, L = dx * dx + dy * dy;
+      const px = p[0] * W - ax, py = p[1] * H - ay, t = L ? Math.max(0, Math.min(1, (px * dx + py * dy) / L)) : 0;
+      best = Math.min(best, Math.hypot(px - t * dx, py - t * dy));
+    }
+    return best;
+  }
+  const ring = (pts) => [...pts, pts[0]];
+  const polyArea = (pts) => Math.abs(pts.reduce((a, p, k) => { const q = pts[(k + 1) % pts.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+  function hitShape(p) {                                     // what a click picks: a line (10 px), a region's border (8 px), else the smallest region around it
+    const z = S.zone, hits = [];
+    z.perimeters.forEach((q, i) => hits.push({ t: 'p', i, d: pxToLine(p, q.points) }));
+    if (team) (z.counts || []).forEach((c, i) => hits.push({ t: 'c', i, d: pxToLine(p, c.points) }));
+    const line = hits.filter(h => h.d < 10).sort((a, b) => a.d - b.d)[0];
+    if (line) return { t: line.t, i: line.i };
+    const rs = z.regions.map((r, i) => ({ t: 'r', i, r })).filter(h => editable(h));
+    const edge = rs.map(h => ({ ...h, d: pxToLine(p, ring(h.r.points)) })).filter(h => h.d < 8).sort((a, b) => a.d - b.d)[0];
+    if (edge) return { t: 'r', i: edge.i };
+    const inside = rs.filter(h => inPoly(p, h.r.points)).sort((a, b) => polyArea(a.r.points) - polyArea(b.r.points))[0];
+    return inside ? { t: 'r', i: inside.i } : null;
+  }
+  const onShape = (s, p) => { const pts = shapePts(s); return s.t === 'r' ? inPoly(p, pts) || pxToLine(p, ring(pts)) < 8 : pxToLine(p, pts) < 10; };
+  function cornerAt(pts, p) { let b = -1, bd = 11; pts.forEach((q, k) => { const d = nearPx(p, q); if (d < bd) { bd = d; b = k; } }); return b; }
+  function grabAt(p) {                                       // on the picked shape: a corner, a +, the shape itself
+    if (!S.sel || !editable(S.sel)) return null;
+    const pts = shapePts(S.sel), v = cornerAt(pts, p);
+    if (v >= 0) return { mode: 'pt', v };
+    const m = midHandles(S.sel, pts).find(h => nearPx(p, h.p) < 9);
+    if (m) return { mode: 'add', at: m.at };
+    return onShape(S.sel, p) ? { mode: 'move' } : null;
+  }
+  function editCursor(p) {
+    const g = grabAt(p), cv = id('canvas');
+    cv.style.cursor = g ? (g.mode === 'add' ? 'copy' : g.mode === 'pt' ? 'grab' : 'move') : (hitShape(p) ? 'pointer' : '');
+  }
+  function editDown(ev) {
+    if (S.tool !== 'edit' || ev.button !== 0 || !S.cam || !S.zone || !id('name-modal').hidden) return;
+    const p = pointAt(ev);
+    let g = grabAt(p);
+    if (!g) {                                                // pick another shape (or none) — it can be dragged at once
+      S.sel = hitShape(p); g = S.sel ? { mode: 'move' } : null;
+      editHelp(); renderList(); draw();
+    }
+    if (!g) return;
+    const s = S.sel, src = s.t === 'p' ? S.zone.perimeters[s.i] : s.t === 'c' ? S.zone.counts[s.i] : null;
+    S.ed = { ...g, start: p, moved: false, orig: shapePts(s).map(q => [...q]),
+             extra: src ? (s.t === 'p' ? src.outside : src.in) : null };
+    id('canvas').setPointerCapture(ev.pointerId); ev.preventDefault();
+  }
+  function editMove(ev) {
+    const d = S.ed; if (!d) return;
+    const p = pointAt(ev);
+    if (!d.moved) { if (nearPx(p, d.start) < 3) return; d.moved = true; remember(); }
+    const s = S.sel, pts = shapePts(s);
+    if (d.mode === 'add') { pts.splice(d.at, 0, [cl(p[0]), cl(p[1])]); d.mode = 'pt'; d.v = d.at; }
+    if (d.mode === 'pt') {
+      pts[d.v] = [cl(p[0]), cl(p[1])];
+      if (isClosed(s, d.orig) && (d.v === 0 || d.v === pts.length - 1)) { pts[0] = [...pts[d.v]]; pts[pts.length - 1] = [...pts[d.v]]; }   // a round line stays closed
+    } else if (d.mode === 'move') {                          // the whole shape, kept inside the picture
+      const xs = d.orig.map(q => q[0]), ys = d.orig.map(q => q[1]);
+      const dx = Math.min(1 - Math.max(...xs), Math.max(-Math.min(...xs), p[0] - d.start[0]));
+      const dy = Math.min(1 - Math.max(...ys), Math.max(-Math.min(...ys), p[1] - d.start[1]));
+      d.orig.forEach((q, k) => { pts[k] = [cl(q[0] + dx), cl(q[1] + dy)]; });
+      if (d.extra) { const e = [cl(d.extra[0] + dx), cl(d.extra[1] + dy)];             // its outside side / In side goes with it
+        if (s.t === 'p') S.zone.perimeters[s.i].outside = e; else S.zone.counts[s.i].in = e; }
+    }
+    draw();
+  }
+  function editUp() {
+    const d = S.ed; S.ed = null;
+    if (d && d.moved) { changed(); editHelp(); }
+  }
+  function editDbl(ev) {                                     // double-click a corner: remove it
+    if (S.tool !== 'edit' || !S.sel || !editable(S.sel)) return;
+    const s = S.sel, pts = shapePts(s), v = cornerAt(pts, pointAt(ev));
+    if (v < 0) return;
+    const closed = isClosed(s, pts), n = pts.length, keep = closed ? n - 2 : n - 1, min = s.t === 'r' || closed ? 3 : 2;
+    if (keep < min) { msg(`${s.t === 'r' ? 'A region needs at least 3 corners' : 'A line needs at least 2 points'} — to remove all of it use ✕ in the list.`, false); return; }
+    remember();
+    if (closed && (v === 0 || v === n - 1)) { pts.pop(); pts.shift(); pts.push([...pts[0]]); } else pts.splice(v, 1);
+    changed(); editHelp();
+  }
+
   /* ─── wiring ─── */
   id('cam').addEventListener('change', (e) => open(e.target.value));
   id('refresh').addEventListener('click', () => open(S.cam, true));
@@ -520,7 +645,7 @@ function ZoneEditor(root, opts) {
     if (!confirm(team ? 'Clear every zone of this camera? (Save to keep it that way.)'
                       : 'Clear the perimeter line and your regions of this camera? (Trinetra\'s regions stay. Save to keep it that way.)')) return;
     remember(); S.zone = { ...empty(), regions: team ? [] : S.zone.regions.filter(r => TEAM_KINDS.includes(r.kind)), counts: team ? [] : (S.zone.counts || []) };
-    S.draft = null; S.countPts = null; changed(); });
+    S.draft = null; S.countPts = null; S.sel = null; changed(); });
   id('save').addEventListener('click', save);
   id('list').addEventListener('change', (e) => {
     const g = e.target.closest('[data-zground]'); if (!g) return;
@@ -551,7 +676,13 @@ function ZoneEditor(root, opts) {
       c.in = [Math.min(0.99, Math.max(0.01, 2 * q[0] - c.in[0])), Math.min(0.99, Math.max(0.01, 2 * q[1] - c.in[1]))];
       changed(); return;
     }
-    const b = e.target.closest('[data-zdel]'); if (!b) return; remember();
+    const ed = e.target.closest('[data-zedit]');
+    if (ed) {                                                // ✎: edit this one (the Edit tool, this shape picked)
+      const [t, i] = ed.dataset.zedit.split(':');
+      if (S.tool !== 'edit') setTool('edit');
+      S.sel = { t, i: Number(i) }; editHelp(); renderList(); draw(); return;
+    }
+    const b = e.target.closest('[data-zdel]'); if (!b) return; remember(); S.sel = null;
     const k = b.dataset.zdel;
     if (k.startsWith('p:')) S.zone.perimeters.splice(Number(k.split(':')[1]), 1);
     else if (k.startsWith('c:')) S.zone.counts.splice(Number(k.split(':')[1]), 1);
@@ -560,7 +691,11 @@ function ZoneEditor(root, opts) {
   });
   const cv = id('canvas');
   cv.addEventListener('click', onClick);
-  cv.addEventListener('dblclick', (e) => { e.preventDefault(); finishDraft(); });
+  cv.addEventListener('dblclick', (e) => { e.preventDefault(); if (S.tool === 'edit') { editDbl(e); return; } finishDraft(); });
+  cv.addEventListener('pointerdown', editDown);
+  cv.addEventListener('pointermove', editMove);
+  cv.addEventListener('pointerup', editUp);
+  cv.addEventListener('pointercancel', editUp);
   cv.addEventListener('mousemove', onMove);
   cv.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || S.tool !== 'line' || !S.cam || S.countPts || !id('name-modal').hidden) return;
@@ -580,7 +715,7 @@ function ZoneEditor(root, opts) {
   document.addEventListener('keydown', (e) => {
     if (!root.offsetParent || e.target.closest('input,select,textarea')) return;
     if (e.key === 'Enter') finishDraft();
-    if (e.key === 'Escape') { S.draft = null; S.countPts = null; if (S.tool) id('help').innerHTML = HELP[S.tool]; draw(); }
+    if (e.key === 'Escape') { S.draft = null; S.countPts = null; if (S.tool === 'edit' && S.sel) { S.sel = null; renderList(); } if (S.tool) editHelp(); draw(); }
     if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); undo(); }
   });
   window.addEventListener('resize', () => { sizeCanvas(); draw(); });
