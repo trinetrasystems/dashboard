@@ -81,6 +81,9 @@ NEAR_KEEP_S = 120.0                                   # how long the near-wall s
 THROWER_NEAR_FH = 0.25                                # (5 Dec 2026, the user) the thrower's box within this many frame heights
 THROWER_REACH_H = 2.0                                  # … or within 2× the person's own box height
 THROWER_BACK_F = 25                                   # (5 Dec 2026) … or the throw's arc, followed BACK up to 25 frames (1 s)
+GATE_HOLD_S = 10.0                                    # (5 Dec 2026, the user) a person crossing the line on a CLOSED gate's
+                                                      # segment: the alert waits this long — the gate check needs ~6 s to
+                                                      # call an opening gate OPEN; opened meanwhile → a walk-through, dropped
 THROWER_ARC_PX = 0.10                                 # before it was first seen, passes within max(his box height, 0.10 frame
                                                       # heights) of his box (a high throw over the gate lands far from him)
                                                       # of where the object crossed the line — not anyone anywhere in the region
@@ -216,6 +219,7 @@ class App:
         os.makedirs(SNAPS, exist_ok=True); os.makedirs(self.incoming, exist_ok=True)
         self.crossing = Z.LineCrossing()
         self.gates = G.GateMonitor(self.cfg.get("gates_dir") or f"{DATA}/ds/gates")   # gate open / closed (5 Dec 2026)
+        self.cross_held = []                               # (camera, t, object, gate, segment, jpg, wall, objs): GATE_HOLD_S
         self.gate_off, self.gate_state = {}, {}            # camera → {(perimeter, segment): gate} silenced / {gate: state}
         cc = self.cfg.get("climb_cfg") or {}                # optional: {"hold_s": 2.0, "gap_s": 0.6} (zones.ClimbHold)
         self.climb = Z.ClimbHold(**{k: float(cc[k]) for k in ("hold_s", "gap_s", "forget_s", "anon_r") if k in cc})
@@ -430,6 +434,55 @@ class App:
         if g:
             log(f"GATE {cam}: {what} at the open gate {g!r}: not alerted")
         return bool(g)
+
+    def gate_hold(self, cam, zone, p):
+        """p = where a person went over the line (fractions): on a gate's segment (that gate closed now: an open one was
+        muted already) → (gate name, segment), else None"""
+        try:
+            if p is None or not self.gates.has(cam, zone):
+                return None
+            seg = Z.segment_at(p, zone)
+            g = self.gates.gate_at(cam, zone, seg)
+            return (g, seg) if g else None
+        except Exception:
+            return None
+
+    def hold_crossings(self, cam, zone, buf, fm, boxes, objs, held_new, now, wall):
+        """the crossing frame's picture (the person marked) kept with each held crossing"""
+        jpg = None
+        full = self.frame_copy(buf, fm)
+        if full is not None:
+            ok, enc = cv2.imencode(".jpg", self.frame_image(full, zone, boxes, self.gate_state.get(cam)),
+                                   [cv2.IMWRITE_JPEG_QUALITY, 88])
+            jpg = enc.tobytes() if ok else None
+        for o, (g, seg) in held_new:
+            others = [x for x in objs if x.get("track") != o["track"]]
+            self.cross_held.append((cam, now, o, g, seg, jpg, wall, others))
+
+    def release_crossings(self, cam, now):
+        """held crossings: the gate opened meanwhile (its segment silenced) → dropped; GATE_HOLD_S passed with the gate
+        closed → the breach is written (its own frame and time)"""
+        keep = []
+        for item in self.cross_held:
+            c, t0, o, g, seg, jpg, wall, others = item
+            if c != cam:
+                keep.append(item)
+                continue
+            if seg in (self.gate_off.get(cam) or {}):
+                log(f"GATE {cam}: person (track {o['track']}) crossed at {g!r}, which opened within {now - t0:.0f} s: "
+                    f"a walk-through, not alerted")
+                continue
+            if now - t0 < GATE_HOLD_S:
+                keep.append(item)
+                continue
+            log(f"CROSSED {cam}: person (track {o['track']}) crossed the perimeter line at the closed gate {g!r} "
+                f"(held {GATE_HOLD_S:.0f} s, it stayed closed)")
+            if jpg:
+                try:
+                    self.write_images(cam, [o] + others, [o["cls"]], jpg, wall)
+                except OSError as e:
+                    log("held crossing not written:", repr(e))
+        self.cross_held = keep
 
     def gate_step(self, cam, zone, clean, boxes, now):
         """every snapshot (2 s): the camera's gates open / closed (gates.py) → the silenced segments + state"""
@@ -811,6 +864,7 @@ class App:
         cam = self.cams[self.pad_cam.get(fm.pad_index, fm.pad_index % len(self.cams))]; self.frames += 1; self.fps_cnt[cam] += 1
         zone = self.zones.get(cam) or {}
         objs, boxes, counted = [], [], []
+        held_new = []                                         # crossings on a closed gate's segment, held GATE_HOLD_S
         veh = []                                              # (5 Dec 2026) this frame's vehicle boxes: a rider is no climber
         lo = fm.obj_meta_list
         while lo:
@@ -834,9 +888,18 @@ class App:
                                                                                             # (5 Dec 2026); no-detection region: zones.py
                     cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone, time.monotonic()) \
                     and not self.gate_muted(cam, zone, self.crossing.out_foot.get((cam, tid)), f"person (track {tid}) crossed"):
-                d = dict(d or {"kind": "person", "regions": [], "alert": False, "outside": False, "near": False})
-                d.update(alert=True, crossed=True, regions=d["regions"] + [Z.CROSSED_REGION])
-                log(f"CROSSED {cam}: person (track {tid}) crossed the perimeter line")
+                dd = dict(d or {"kind": "person", "regions": [], "alert": False, "outside": False, "near": False})
+                dd.update(alert=True, crossed=True, regions=dd["regions"] + [Z.CROSSED_REGION])
+                gh = self.gate_hold(cam, zone, self.crossing.out_foot.get((cam, tid)))
+                if gh:                                         # on a closed gate's segment: held (it may be opening)
+                    held_new.append((dict(dd, label=lab, cls=Z.cls(dd), track=tid, conf=round(float(o.confidence), 3),
+                                          box=[round(b[0] / MUX_W, 4), round(b[1] / MUX_H, 4), round(b[2] / MUX_W, 4),
+                                               round(b[3] / MUX_H, 4)]), gh))
+                    log(f"CROSSED {cam}: person (track {tid}) crossed the line at the closed gate {gh[0]!r}: held "
+                        f"{GATE_HOLD_S:.0f} s (an opening gate is called open after ~6 s)")
+                else:
+                    d = dd
+                    log(f"CROSSED {cam}: person (track {tid}) crossed the perimeter line")
             c = Z.cls(d) if d else None
             if Z.target_of(lab) == "person" and Z.near_wall(((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone):
                 self.saw_near(cam, time.monotonic(), b)        # a possible thrower near the wall (a throw needs one)
@@ -850,6 +913,10 @@ class App:
                              "box": [round(b[0] / MUX_W, 4), round(b[1] / MUX_H, 4), round(b[2] / MUX_W, 4), round(b[3] / MUX_H, 4)]})
             lo = lo.next
         now, wall = time.monotonic(), datetime.now()
+        if held_new:
+            self.hold_crossings(cam, zone, buf, fm, boxes, objs, held_new, now, wall)
+        if self.cross_held:
+            self.release_crossings(cam, now)
         if counted:
             self.write_counts(cam, zone, buf, fm, counted, wall)
         if cam in self.throw_q:
@@ -982,6 +1049,13 @@ class App:
 
     def flush_held(self):
         """on stop: frames still held are written (a stop right after a short appearance must not lose it)"""
+        for c, _t0, o, _g, _seg, jpg, wall, others in self.cross_held:   # held gate crossings: written as breaches
+            try:
+                if jpg:
+                    self.write_images(c, [o] + others, [o["cls"]], jpg, wall)
+            except OSError as e:
+                log("held crossing not written:", repr(e))
+        self.cross_held = []
         for cam, q in list(self.policy.held.items()):
             while q:
                 objs, (jpg, wall) = q.popleft()

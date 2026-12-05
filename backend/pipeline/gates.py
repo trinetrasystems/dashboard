@@ -237,6 +237,11 @@ class GateMonitor:
                     off[k] = g.name
         return off
 
+    def gate_at(self, cam, zone, seg):
+        """the gate whose segments include seg = (perimeter index, segment index), else None"""
+        _s, _gates, segs = self._get(cam, zone)
+        return next((n for n, ss in segs.items() if seg in ss), None)
+
     def states(self, cam, zone, now) -> dict:
         _s, gates, segs = self._get(cam, zone)
         return {g.name: {**g.state(now), "segments": len(segs.get(g.name, ()))} for g in gates}
