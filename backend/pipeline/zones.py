@@ -519,6 +519,7 @@ class LineCrossing:
 
 GATE_PAD = 0.012                        # a gate region "covers" a line segment within this distance (frame heights) …
 GATE_SHARE = 0.2                        # … along at least this share of the segment's length
+GATE_MIN_LEN = 0.03                     # … or along at least this length (frame heights): a narrow gate area on a long line
 
 
 def segment_at(p, zone):
@@ -550,7 +551,8 @@ def gate_segments(zone) -> dict:
                     x = (a[0] + (c[0] - a[0]) * j / (n - 1), a[1] + (c[1] - a[1]) * j / (n - 1))
                     if in_polygon(x, poly) or _dist_to_line(x, ring) <= GATE_PAD:
                         hit += 1
-                if hit / n >= GATE_SHARE:
+                seg_len = math.hypot((c[0] - a[0]) * ASPECT, c[1] - a[1])
+                if hit / n >= GATE_SHARE or hit / n * seg_len >= GATE_MIN_LEN:
                     segs.add((k, i))
         out[r["name"]] = segs
     return out
