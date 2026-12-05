@@ -260,8 +260,11 @@ def _path_shape(pts, line, outside, c, areas=None):
     ys = [y for _f, _x, y in pts]
     # no reversal: the direction of travel (x and y separately, ignoring tiny steps) changes sign at most once in y
     # (up then down: a lob) and never in x
-    dx = [b - a for a, b in zip(xs, xs[1:]) if abs(b - a) > 1.5]
-    dy = [b - a for a, b in zip(ys, ys[1:]) if abs(b - a) > 1.5]
+    # tiny steps = a few px, or (5 Dec 2026) under 15 % of the median speed: a 2 px sideways wobble of a ball rising 45
+    # px a frame from the hand is no reversal (the user's throw out over the main gate, recording 20261205-162656)
+    tiny = max(1.5, 0.15 * speed)
+    dx = [b - a for a, b in zip(xs, xs[1:]) if abs(b - a) > tiny]
+    dy = [b - a for a, b in zip(ys, ys[1:]) if abs(b - a) > tiny]
     flips = lambda d: sum(1 for a, b in zip(d, d[1:]) if (a > 0) != (b > 0))
     m["x_flips"], m["y_flips"] = flips(dx), flips(dy)
     if m["x_flips"] > 0 or m["y_flips"] > 1:
