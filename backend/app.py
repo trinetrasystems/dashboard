@@ -2380,7 +2380,7 @@ def api_home():
     state = (ds_control.read_json(ds_control.STATE, {}) or {}) if ds_control.pid_alive() else {}
     online = {x.get("name"): bool(x.get("online")) for x in state.get("streams") or []}
     cams = [{"name": c["name"], "online": online.get(c["name"], False),
-             "picture": (ds_control.SNAPS / f"{c['name']}.jpg").is_file() and online.get(c["name"], False)}
+             "picture": (ds_control.SNAPS / f"{c['name']}.clean.jpg").is_file() and online.get(c["name"], False)}
             for c in ds_control.load_config()["streams"] if c.get("enabled")]
     return {"open": n_open, "alerts": [_alert_out(r, archive) for r in rows], "today": today, "minor_open": minor,
             "running": bool(state), "cameras": cams}
@@ -2388,8 +2388,9 @@ def api_home():
 
 @app.get("/api/cameras/{cam}/picture")
 def api_camera_picture(cam: str):
-    """a camera's latest picture with what is detected drawn on it (the pipeline renews it every 2 s)"""
-    p = ds_control.SNAPS / f"{cam}.jpg"
+    """a camera's latest picture for the Live page — the clean frame, no region markings (5 Dec 2026, the user; the
+    DeepStream page's Live view keeps the zones drawn); the pipeline renews it every 2 s"""
+    p = ds_control.SNAPS / f"{cam}.clean.jpg"
     if not ds_control.CAM_RE.match(cam) or not p.is_file():
         raise HTTPException(404, "No picture: the camera is offline or the pipeline is not running")
     return FileResponse(p, headers={"Cache-Control": "no-store"})
