@@ -79,6 +79,7 @@ THROWER_WINDOW_S = 1.0                                # a person near the wall w
                                                       # was 60 s before it, 29 Nov 2026; the spec's person_lookback_s was 8 s)
 NEAR_KEEP_S = 120.0                                   # how long the near-wall sightings are kept (a throw is decided late)
 THROWER_NEAR_FH = 0.25                                # (5 Dec 2026, the user) the thrower's box within this many frame heights
+THROWER_REACH_H = 2.0                                  # … or within 2× the person's own box height
                                                       # of where the object crossed the line — not anyone anywhere in the region
 LANDING_EVERY_S = 1.0                                 # spec anomaly.check_interval_s
 LANDING_SHM = f"{SHM}/perimeter_landing"
@@ -380,7 +381,10 @@ class App:
                 return True
             dx = max(b[0] - cx, 0.0, cx - (b[0] + b[2]))   # distance from the crossing point to the person's box
             dy = max(b[1] - cy, 0.0, cy - (b[1] + b[3]))
-            if (dx * dx + dy * dy) ** 0.5 <= reach:        # (5 Dec 2026) the thrower stands where it went over
+            # (5 Dec 2026) the thrower stands where it went over: within THROWER_NEAR_FH of the frame height, or
+            # THROWER_REACH_H of his own height (a person close to the camera is big and throws from further away:
+            # the road-side camera's thrower stood ~400 px from the wall top — the user's throw test)
+            if (dx * dx + dy * dy) ** 0.5 <= max(reach, THROWER_REACH_H * b[3]):
                 return True
         return False
 
