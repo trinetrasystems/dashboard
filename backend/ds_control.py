@@ -173,7 +173,7 @@ gie-unique-id=1
 process-mode=1
 network-type=0
 cluster-mode=2
-infer-dims=3;640;640
+infer-dims=3;{h};{w}
 maintain-aspect-ratio=1
 symmetric-padding=1
 parse-bbox-func-name=NvDsInferParseYoloCuda
@@ -187,13 +187,32 @@ topk=100
 """
 
 
+_DIMS: dict = {}
+
+
+def input_hw(onnx_path: str) -> tuple:
+    """the model's input height, width from its ONNX (a site model may be trained at 960, not 640); 640x640 when it
+    cannot be read. Read once per file version (only at an engine build / pipeline start)"""
+    try:
+        key = (onnx_path, os.stat(onnx_path).st_mtime_ns)
+        if key not in _DIMS:
+            import onnx
+            dims = onnx.load(onnx_path, load_external_data=False).graph.input[0].type.tensor_type.shape.dim
+            h, w = dims[2].dim_value, dims[3].dim_value
+            _DIMS[key] = (h, w) if 160 <= h <= 2048 and 160 <= w <= 2048 else (640, 640)
+        return _DIMS[key]
+    except Exception:
+        return 640, 640
+
+
 def pgie_text(model: dict, engine: str, batch: int, th: float, keep: Optional[list] = None, every: int = 1) -> str:
     """keep: the labels to report (None / [] = all); the others are dropped by nvinfer itself (filter-out-class-ids) —
     the engine does not change, so no rebuild. every: the detector runs on every Nth frame (nvinfer interval = N-1); the
     NvDCF tracker carries the objects through the frames between, and every frame is still decoded (motion / throw)"""
     lab = Path(model["path"]).with_name(Path(model["path"]).stem + ".labels.txt")
     drop = [str(i) for i, l in enumerate(model["labels"]) if keep and l not in keep]
-    return PGIE_T.format(onnx=model["path"], engine=engine, labels=lab, batch=batch, nc=len(model["labels"]), lib=YOLO_LIB, th=th,
+    h, w = input_hw(model["path"])
+    return PGIE_T.format(onnx=model["path"], engine=engine, h=h, w=w, labels=lab, batch=batch, nc=len(model["labels"]), lib=YOLO_LIB, th=th,
                          interval=max(0, int(every) - 1), filt=f"filter-out-class-ids={';'.join(drop)}\n" if drop else "")
 
 
