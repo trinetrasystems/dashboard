@@ -58,7 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zones as Z
 from savepolicy import SavePolicy
 from scene import ModeDetector, Parked, Sampler, busy, saturation
-from throw import ThrowDetector
+from throw import ThrowDetector, strong_throw
 from bank import landing_layout
 import gates as G
 
@@ -221,6 +221,7 @@ class App:
         os.makedirs(SNAPS, exist_ok=True); os.makedirs(self.incoming, exist_ok=True)
         self.crossing = Z.LineCrossing()
         self.gates = G.GateMonitor(self.cfg.get("gates_dir") or f"{DATA}/ds/gates")   # gate open / closed (5 Dec 2026)
+        self.climb_held = {}                               # (camera, track) → monotonic time a climber on a gate was held
         self.cross_held = []                               # (camera, t, object, gate, segment, jpg, wall, objs): GATE_HOLD_S
         self.gate_off, self.gate_state = {}, {}            # camera → {(perimeter, segment): gate} silenced / {gate: state}
         cc = self.cfg.get("climb_cfg") or {}                # optional: {"hold_s": 2.0, "gap_s": 0.6} (zones.ClimbHold)
@@ -395,11 +396,11 @@ class App:
             except Exception as e:
                 log(f"THROW {cam}: worker error (carries on): {e!r}")
 
-    def saw_near(self, cam, t, box=None):
-        """a person near the wall in this camera's frame at monotonic time t, box (left, top, width, height) in frame
-        pixels (old entries dropped)"""
+    def saw_near(self, cam, t, box=None, near=True):
+        """a person in this camera's frame at monotonic time t, box (left, top, width, height) in frame pixels; near =
+        standing in a near-wall (outside / inside) region (old entries dropped)"""
         dq = self.near_seen.setdefault(cam, collections.deque())
-        dq.append((t, tuple(box) if box is not None else None))
+        dq.append((t, tuple(box) if box is not None else None, near))
         while dq and dq[0][0] < t - NEAR_KEEP_S:
             dq.popleft()
 
@@ -410,9 +411,14 @@ class App:
         cx, cy = (ev.get("crossing_xy") or (None, None))[:2]
         reach = THROWER_NEAR_FH * MUX_H
         arc = back_arc(ev.get("track"))
-        for t, b in self.near_seen.get(cam) or ():
+        for t, b, near in self.near_seen.get(cam) or ():
             if not t0 <= t <= t1:
                 continue
+            if not near:                                   # (5 Dec 2026) not in a near-wall region (the road beside the
+                if b is not None and arc is not None and \
+                        arc_near(arc, b, max(b[3], THROWER_ARC_PX * MUX_H)):   # right leaf; feet cut off by the picture's
+                    return True                            # edge): only if the throw's own arc, followed back, comes
+                continue                                   # from him — never by standing nearby
             if b is None or cx is None:                    # no box / no crossing point known: as before (time only)
                 return True
             dx = max(b[0] - cx, 0.0, cx - (b[0] + b[2]))   # distance from the crossing point to the person's box
@@ -465,6 +471,8 @@ class App:
         """held crossings: the gate opened meanwhile (its segment silenced) → dropped; GATE_HOLD_S passed with the gate
         closed → the breach is written (its own frame and time)"""
         keep = []
+        for k in [k for k, t0 in self.climb_held.items() if now - t0 > 300]:
+            self.climb_held.pop(k, None)                       # (a track id is not reused within 5 min)
         for item in self.cross_held:
             c, t0, o, g, seg, jpg, wall, others = item
             if c != cam:
@@ -499,9 +507,22 @@ class App:
             self.gate_off[cam] = {}
             log(f"GATE {cam}: check failed, gates counted as closed: {e!r}")
 
+    def crossed_segment(self, cam, ev):
+        """the perimeter segment (pixels) nearest to a throw's crossing point, or None"""
+        try:
+            cx = ev.get("crossing_xy")
+            zone = self.zones.get(cam) or {}
+            k = Z.segment_at((cx[0] / MUX_W, cx[1] / MUX_H), zone)
+            pts = Z.perimeters(zone)[k[0]]["points"]
+            a, b = pts[k[1]], pts[k[1] + 1]
+            return (a[0] * MUX_W, a[1] * MUX_H), (b[0] * MUX_W, b[1] * MUX_H)
+        except Exception:
+            return None
+
     def write_throw(self, cam, det, ev, wall, mode):
         self.throw_n[(cam, "throws")] += 1
-        ev = {**ev, "thrower": self.thrower_at(cam, ev)}
+        weak = strong_throw(ev, self.crossed_segment(cam, ev))   # (5 Dec 2026) only a strong throw may alert
+        ev = {**ev, "thrower": False, "weak": weak} if weak else {**ev, "thrower": self.thrower_at(cam, ev)}
         cx = (ev.get("crossing_xy") or (None, None))
         if ev["thrower"] and cx[0] is not None and \
                 self.gate_muted(cam, self.zones.get(cam) or {}, (cx[0] / MUX_W, cx[1] / MUX_H), f"throw {ev.get('dir', 'in')}"):
@@ -525,7 +546,7 @@ class App:
                 f.write(json.dumps(ev) + "\n")
         except OSError as e:
             log(f"THROW {cam}: not written: {e!r}")
-        log(f"THROW {cam}: thrown {ev.get('dir', 'in')}{' (person near the wall)' if ev.get('thrower') else ' — nobody near the wall at the throw (±1 s): not alerted'}, {ev['curve']} over the line at {ev['crossing_xy']}, {ev['points']} points, "
+        log(f"THROW {cam}: thrown {ev.get('dir', 'in')}{' (person near the wall)' if ev.get('thrower') else (f' — {weak} path: not alerted' if weak else ' — nobody near the wall at the throw (±1 s): not alerted')}, {ev['curve']} over the line at {ev['crossing_xy']}, {ev['points']} points, "
             f"{ev['speed_px_f']} px/frame, fit {ev['fit_rms']} px → {ev['image']}")
 
     def hand_full(self, cam, buf, fm):
@@ -886,6 +907,22 @@ class App:
                                          ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), time.monotonic()) \
                 if Z.target_of(lab) == "person" else None
             d = Z.describe(lab, b, zone, MUX_W, MUX_H, climbing=climbing)
+            if climbing and d and d.get("alert") and tid is not None:
+                # (5 Dec 2026, the user: alerts #82 / #94 — a person at a gate that was being opened was "climbing" 2 s
+                # in, the gate check calls it open after ~6 s): on a gate's segment a climber is held GATE_HOLD_S like a
+                # crossing, dropped if the gate opens meanwhile; one hold per tracked person
+                key = (cam, tid)
+                if key not in self.climb_held:
+                    gc = self.gate_hold(cam, zone, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3] / 2) / MUX_H))
+                    if gc:
+                        self.climb_held[key] = time.monotonic()
+                        held_new.append((dict(d, label=lab, cls=Z.cls(d), track=tid, conf=round(float(o.confidence), 3),
+                                              box=[round(b[0] / MUX_W, 4), round(b[1] / MUX_H, 4), round(b[2] / MUX_W, 4),
+                                                   round(b[3] / MUX_H, 4)]), gc))
+                        log(f"CLIMB {cam}: person (track {tid}) on the line at the closed gate {gc[0]!r}: held "
+                            f"{GATE_HOLD_S:.0f} s (an opening gate is called open after ~6 s)")
+                if key in self.climb_held:
+                    d = None                                   # held (or already decided): not written from here
             if Z.target_of(lab) == "person" and not Z.on_vehicle(b, veh) and self.crossing.update(   # a rider never crosses
                                                                                             # (5 Dec 2026); no-detection region: zones.py
                     cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone, time.monotonic()) \
@@ -903,8 +940,9 @@ class App:
                     d = dd
                     log(f"CROSSED {cam}: person (track {tid}) crossed the perimeter line")
             c = Z.cls(d) if d else None
-            if Z.target_of(lab) == "person" and Z.near_wall(((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone):
-                self.saw_near(cam, time.monotonic(), b)        # a possible thrower near the wall (a throw needs one)
+            if Z.target_of(lab) == "person" and not Z.on_vehicle(b, veh):   # a possible thrower (a throw needs one)
+                self.saw_near(cam, time.monotonic(), b,
+                              Z.near_wall(((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone))
             if Z.is_vehicle(lab) and zone.get("counts"):
                 for name, way in self.counter.update(cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone, time.monotonic()):
                     counted.append((name, way, lab, tid, b, float(o.confidence)))

@@ -601,6 +601,40 @@ class ThrowDetector:
                 **{k: v for k, v in self.stats.items()}}
 
 
+# ── strong throw (5 Dec 2026, the user: "0 false alarms") ─────────────────────────────────────────────────────────
+# path_test accepts any clean path over the line; on the site that let ~260 paths an evening through (a shadow / light
+# edge sliding along the road to the right gate leaf, a rider's head over the gate top, glare) and only the thrower test
+# stood between them and an alert — a passer-by made each an alert. Every real test throw of the day (15 of them, a ball /
+# bottle) was: ≥ 31 px a frame, ≥ 75 px big, fit ≤ 3.2 px, path ≥ 140 px, a gravity arc; of the 264 evening paths only 3
+# were all of that. A path over a STEEP piece of line (the right gate leaf seen end-on) must also rise or fall: a thing
+# sliding sideways at road height (shadow, headlight, vehicle edge) crosses such a line square, a thrown object goes up /
+# down. The live pipeline alerts only strong throws; the weak ones are logged (events.jsonl "weak") for review.
+STRONG = {"min_speed": 30.0, "min_area": 40, "max_rms": 3.5, "min_path": 130, "parabola": True,
+          "steep_deg": 65.0, "steep_min_rise": 40}
+
+
+def strong_throw(ev, seg=None, cfg=None):
+    """ev = a decided throw (ThrowDetector), seg = ((x, y), (x, y)) the perimeter segment it crossed, in the track's
+    pixels → None (strong: may alert) or the reason it is weak"""
+    c = {**STRONG, **(cfg or {})}
+    if ev.get("speed_px_f", 0) < c["min_speed"]:
+        return "weak_slow"
+    if ev.get("area_px", 0) < c["min_area"]:
+        return "weak_small"
+    if ev.get("fit_rms", 99) > c["max_rms"]:
+        return "weak_rough"
+    if ev.get("path_px", 0) < c["min_path"]:
+        return "weak_short"
+    if c["parabola"] and ev.get("curve") != "parabola":
+        return "weak_straight"
+    ys = [p[2] for p in ev.get("track") or []]
+    if seg is not None and ys:
+        (ax, ay), (bx, by) = seg
+        if math.degrees(math.atan2(abs(by - ay), abs(bx - ax))) >= c["steep_deg"] and max(ys) - min(ys) < c["steep_min_rise"]:
+            return "weak_flat"
+    return None
+
+
 if __name__ == "__main__":                                              # python3 throw.py: self-test
     import random
     line, out = [(0, 500), (1920, 500)], (960, 200)                    # outside = above the line (the far side)
@@ -609,6 +643,16 @@ if __name__ == "__main__":                                              # python
     assert ok and m["curve"] == "parabola" and m["crossing_xy"][1] > 450, (reason, m)
     ok, reason, m = path_test([(f, 300 + 25 * f, 420 + 12 * f) for f in range(10)], line, out)       # straight throw
     assert ok and m["curve"] == "line", (reason, m)
+    # strong throw: the user's ball over the gate (16:47:18) vs the evening's shadow at the right leaf (17:54:55)
+    ball = {"speed_px_f": 45.0, "area_px": 94, "fit_rms": 0.88, "path_px": 171, "curve": "parabola",
+            "track": [[0, 303, 500], [1, 303, 545], [2, 303, 597], [3, 303, 640], [4, 303, 670]]}
+    assert strong_throw(ball, ((114, 615), (904, 585))) is None
+    shadow = {"speed_px_f": 41.3, "area_px": 95, "fit_rms": 2.53, "path_px": 259, "curve": "parabola",
+              "track": [[0, 1283, 667], [1, 1239, 667], [2, 1198, 666], [3, 1158, 666], [4, 1116, 665], [5, 1079, 664], [6, 1025, 679]]}
+    assert strong_throw(shadow, ((1034, 661), (1092, 999))) == "weak_flat"
+    assert strong_throw(shadow, ((114, 615), (904, 585))) is None                               # a flat line: no rise needed
+    assert strong_throw({**ball, "speed_px_f": 14.0}) == "weak_slow" and strong_throw({**ball, "area_px": 11}) == "weak_small"
+    assert strong_throw({**ball, "curve": "line"}) == "weak_straight" and strong_throw({**ball, "fit_rms": 4.5}) == "weak_rough"
     zig = [(f, 900 + (12 if f % 2 else -12) + 3 * f, 430 + 15 * f) for f in range(10)]           # insect / bird
     assert path_test(zig, line, out)[1] == "zigzag"
     assert path_test([(f, 900 + 2 * f, 470 + 2 * f) for f in range(20)], line, out)[1] == "slow"  # drifting leaf
