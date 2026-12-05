@@ -44,7 +44,8 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
             "fit_rms_per_size": 0.35, "accept_straight_line": True, "trim_from_points": (7, 10),
             "x_degree": 2, "dirs": ("in", "out"), "var_init": 0, "clutter_frac": 0.5, "stall_px": 0.5, "max_stalls": 0,
             "max_spots": 60, "max_tracks": 120, "min_path_px": 40, "stationary_after": 8, "crop_px": 96, "keep_frames": 16,
-            "vehicle_ioa": 0.2, "vehicle_margin": 0.25, "min_cross_deg": 20.0, "min_across_px": 40}
+            "vehicle_ioa": 0.2, "vehicle_margin": 0.25, "min_cross_deg": 20.0, "min_across_px": 40,
+            "launch_back_frames": 4, "launch_min_points": 8}
 # vehicle_margin (5 Dec 2026, the user, PV model live): a vehicle box is widened by this fraction of its width / height on
 # every side before the spot test — the motion at a passing vehicle's edge (a motorbike's front wheel, a tractor
 # trolley's load just outside its box) made "thrown out / in" alerts at the gate opening.
@@ -91,6 +92,13 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
 # measured: even 7.0 raises 0 false alarms on the six site-like test videos and no extra event on the three real clips.
 # min_fit_points: a curve through 3 or 4 points always "fits" (a parabola has 3 numbers): the fit test means something
 # from 5 points (the spec's 3 is the shortest track looked at; a thrown object is in view 5–15 frames).
+# launch_back_frames / launch_min_points (5 Dec 2026, the user's throw OUT over the closed main gate, recording
+# 20261205-155621): the hand lets go ABOVE the line (the gate top) and the arm hides the object until then, so every
+# point seen is already on the far side — no crossing. A clean gravity arc of at least launch_min_points points whose
+# fit, followed back up to launch_back_frames frames before its first point, lies on the other side of the line was
+# LAUNCHED over it: that point is its crossing ("launched" in the metrics). Same fit tolerance as any throw.
+# stationary_after (fixed 5 Dec 2026, same recording): a track is let go as standing still only when NONE of its points
+# got min_path_px from its first one — a ball thrown up that falls back near where it was first seen is not standing.
 # max_missed_frames: the spec's 1. A track that already has a speed is followed across that many frames without a
 # spot (an object passing a dark pillar or a pole at the wall top), the search area growing with the gap.
 
@@ -159,6 +167,26 @@ def across_line(pts, line, at):
     return math.degrees(math.atan2(across, along)), across
 
 
+def _launch_cross(pts, zone, c, tol):
+    """a clean gravity arc seen only on one side of the line whose fit, followed back up to launch_back_frames frames,
+    was on the other side → (frames back, x, y, "in" | "out"), else None"""
+    import numpy as np
+    if len(pts) < c["launch_min_points"]:
+        return None
+    fr = [f for f, _x, _y in pts]
+    cx, rx = _fit(fr, [x for _f, x, _y in pts], c["x_degree"])
+    cy, ry = _fit(fr, [y for _f, _x, y in pts], 2)
+    if cx is None or cy is None or rx > tol or ry > tol or cy[0] <= 0.05:
+        return None
+    first = Z.is_outside(tuple(pts[0][1:]), zone)
+    for k in range(1, c["launch_back_frames"] + 1):
+        x, y = float(np.polyval(cx, -k)), float(np.polyval(cy, -k))
+        if Z.is_outside((x, y), zone) != first:
+            d = "out" if first else "in"
+            return (k, x, y, d) if d in tuple(c["dirs"]) else None
+    return None
+
+
 def path_test(pts, line, outside, cfg=None, areas=None):
     """pts = [(frame, x, y)] in pixels; line / outside in the same pixels; areas = the spots' areas (optional) →
     (ok, reason, metrics; metrics["dir"] = "in" | "out" once it crossed). Pure geometry (no pictures): the unit tests
@@ -192,15 +220,23 @@ def _path_shape(pts, line, outside, c, areas=None):
     zone = {"line": line, "outside": outside}
     sides = [Z.is_outside((x, y), zone) for _f, x, y in pts]
     cross, d = crossing(sides, tuple(c["dirs"]))
+    launched = None
     if cross is None:
-        return False, ("wrong_direction" if any(a != b for a, b in zip(sides, sides[1:])) else "no_crossing"), m
-    m["dir"] = d
-    m["crossing_xy"] = [round((pts[cross - 1][1] + pts[cross][1]) / 2), round((pts[cross - 1][2] + pts[cross][2]) / 2)]
-    # really over the line: seen on both sides, not one spot jittering on the line (grass at the wall foot)
-    before = sides[cross - 1]
-    if sum(1 for s in sides[:cross] if s == before) < c["min_side_points"] or \
-            sum(1 for s in sides[cross:] if s != before) < c["min_side_points"]:
-        return False, "on_the_line", m
+        one_side = not any(a != b for a, b in zip(sides, sides[1:]))
+        launched = _launch_cross(pts, zone, c, tol) if one_side else None
+        if launched is None:
+            return False, ("no_crossing" if one_side else "wrong_direction"), m
+    if launched:                                                 # let go above the line (a high gate): see _launch_cross
+        k, lx, ly, d = launched
+        m["dir"], m["launched"], m["crossing_xy"] = d, k, [round(lx), round(ly)]
+    else:
+        m["dir"] = d
+        m["crossing_xy"] = [round((pts[cross - 1][1] + pts[cross][1]) / 2), round((pts[cross - 1][2] + pts[cross][2]) / 2)]
+        # really over the line: seen on both sides, not one spot jittering on the line (grass at the wall foot)
+        before = sides[cross - 1]
+        if sum(1 for s in sides[:cross] if s == before) < c["min_side_points"] or \
+                sum(1 for s in sides[cross:] if s != before) < c["min_side_points"]:
+            return False, "on_the_line", m
     steps = [math.hypot(pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]) / max(1, pts[i][0] - pts[i - 1][0])
              for i in range(1, n)]
     # a thrown object moves on EVERY frame: a track standing still from one frame to the next is a flickering spot
@@ -212,7 +248,8 @@ def _path_shape(pts, line, outside, c, areas=None):
         return False, "stalled", m
     speed = sorted(steps)[len(steps) // 2]
     m["speed_px_f"] = round(speed, 1)
-    length = math.hypot(pts[-1][1] - pts[0][1], pts[-1][2] - pts[0][2])
+    length = max(math.hypot(x - pts[0][1], y - pts[0][2]) for _f, x, y in pts)   # farthest from its start (a ball
+                                                                     # thrown up falls back near it: 5 Dec 2026)
     m["path_px"] = round(length)
     if length < c["min_path_px"]:
         return False, "no_travel", m
@@ -396,8 +433,8 @@ class ThrowDetector:
             # a track with one point has no speed: no gap allowed; stationary flicker (grass) is let go early
             ended = tr["missed"] > (self.c["max_missed_frames"] if len(tr["pts"]) >= 2 else 0)
             if not ended and not tr["decided"] and len(tr["pts"]) >= self.c["stationary_after"]:
-                (_a, xa, ya), (_b, xb, yb) = tr["pts"][0], tr["pts"][-1]
-                if math.hypot(xb - xa, yb - ya) < self.c["min_path_px"]:
+                _a, xa, ya = tr["pts"][0]
+                if max(math.hypot(x - xa, y - ya) for _f, x, y in tr["pts"]) < self.c["min_path_px"]:
                     tr["decided"] = True
                     self.stats["stationary"] += 1
                     ended = True
