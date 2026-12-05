@@ -666,17 +666,12 @@ class Worker:
             log(f"{cam.name}: alert not sent to the dashboard: {e!r}")
 
     def review(self, cam, what, ev, crop, view, throw, origin):
-        """the whole frame (960x540) with the landing zones and the object's box + a 3x zoom of it"""
+        """the whole frame (960x540), raw, with the throw's path, the object's box + a zoom of it (no zones / lines)"""
         import cv2
         np = self.np
         img = view.copy() if view is not None and view.ndim == 3 else np.zeros((540, 960, 3), np.uint8)
         sx, sy = img.shape[1] / 1920, img.shape[0] / 1080
-        for z in cam.layout["zones"]:
-            pts = np.array([(p[0] * img.shape[1], p[1] * img.shape[0]) for p in z["points"]], np.int32)
-            cv2.polylines(img, [pts], True, (132, 204, 22), 2, cv2.LINE_AA)
-        for q in Z.perimeters(cam.zone or {}):        # every perimeter line (several since 4 Dec 2026)
-            cv2.polylines(img, [np.array([(p[0] * img.shape[1], p[1] * img.shape[0]) for p in q["points"]], np.int32)], False,
-                          (0, 200, 255), 2, cv2.LINE_AA)
+        # (5 Dec 2026, the user) no landing zones / perimeter line on the alert picture: raw frame + path + box + zoom
         if throw and throw.get("track"):
             cv2.polylines(img, [np.array([(x * sx, y * sy) for _f, x, y in throw["track"]], np.int32)], False, (0, 0, 255), 2, cv2.LINE_AA)
         l, t, r, b = ev["box"]

@@ -96,6 +96,8 @@ ZONE_COL = {"alert": (40, 40, 220), "watch": (220, 140, 40), "near": (247, 85, 1
             "band": (21, 204, 250), "landing": (22, 204, 132), "gate": (255, 255, 255)}                  # BGR, as the zone editor
 COLORS = {Z.BREACH: (64, 64, 255), Z.OUTSIDE_PERSON: (0, 170, 255), Z.OUTSIDE_OBJECT: (0, 200, 255),
           Z.ZONE_PERSON: (230, 150, 40), Z.ZONE_OBJECT: (230, 170, 80)}   # BGR
+PLAIN = {Z.BREACH: "Breach", Z.OUTSIDE_PERSON: "Person outside", Z.OUTSIDE_OBJECT: "Object outside",   # alert pictures'
+         Z.ZONE_PERSON: "Person in alert area", Z.ZONE_OBJECT: "Object in alert area"}                 # box words
 _LOG_LOCK = threading.Lock()
 
 
@@ -452,8 +454,8 @@ class App:
         jpg = None
         full = self.frame_copy(buf, fm)
         if full is not None:
-            ok, enc = cv2.imencode(".jpg", self.frame_image(full, zone, boxes, self.gate_state.get(cam)),
-                                   [cv2.IMWRITE_JPEG_QUALITY, 88])
+            ok, enc = cv2.imencode(".jpg", cv2.resize(full, (OUT_W, OUT_H), interpolation=cv2.INTER_AREA),
+                                   [cv2.IMWRITE_JPEG_QUALITY, 92])     # raw: write_images draws the person's box
             jpg = enc.tobytes() if ok else None
         for o, (g, seg) in held_new:
             others = [x for x in objs if x.get("track") != o["track"]]
@@ -958,19 +960,21 @@ class App:
             except OSError as e:
                 log("normal frame not written:", repr(e)); self.sampler.busy_now(j, cam, now)
         if not (due or hold or snap): return
+        clean = cv2.resize(full, (OUT_W, OUT_H), interpolation=cv2.INTER_AREA)           # no drawings on it
         if snap:
-            clean = cv2.resize(full, (OUT_W, OUT_H), interpolation=cv2.INTER_AREA)       # for drawing zones: no drawings on it
             if self.gates.has(cam, zone):
                 self.gate_step(cam, zone, clean, boxes, now)
             elif cam in self.gate_off:                          # its gate regions removed
                 self.gate_off.pop(cam, None); self.gate_state.pop(cam, None)
-        img = self.frame_image(full, zone, boxes, self.gate_state.get(cam))
         if snap:
+            img = self.frame_image(full, zone, boxes, self.gate_state.get(cam))   # the live view: zones + every box
             self.last_snap[cam] = now
             tmp = f"{SNAPS}/{cam}.clean.tmp.jpg"; cv2.imwrite(tmp, clean, [cv2.IMWRITE_JPEG_QUALITY, 85]); os.replace(tmp, f"{SNAPS}/{cam}.clean.jpg")
             tmp = f"{SNAPS}/{cam}.tmp.jpg"; cv2.imwrite(tmp, img, [cv2.IMWRITE_JPEG_QUALITY, 80]); os.replace(tmp, f"{SNAPS}/{cam}.jpg")
         if due or hold:
-            ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])   # encoded in memory: the temp name has no .jpg
+            # (5 Dec 2026, the user) saved / alert pictures: the RAW frame — no regions, lines or gate marks; write_images
+            # draws only the box(es) that caused each picture's class
+            ok, jpg = cv2.imencode(".jpg", clean, [cv2.IMWRITE_JPEG_QUALITY, 92])   # encoded in memory: the temp name has no .jpg
             if not ok:
                 log("IMAGE not encoded"); return
             if hold:
@@ -999,7 +1003,7 @@ class App:
             jpg = b""
             if full is not None:
                 img = cv2.resize(full, (OUT_W, OUT_H), interpolation=cv2.INTER_AREA)
-                draw_counts(img, zone, hit=name)
+                # (5 Dec 2026, the user) no counting line on the picture: the raw frame + the counted vehicle's box
                 sx, sy = OUT_W / MUX_W, OUT_H / MUX_H
                 p1, p2 = (int(b[0] * sx), int(b[1] * sy)), (int((b[0] + b[2]) * sx), int((b[1] + b[3]) * sy))
                 col = (60, 200, 60) if way == "in" else (40, 140, 255)
@@ -1034,18 +1038,53 @@ class App:
                            "ts": wall.isoformat(timespec="milliseconds"), "mode": self.modes[cam].mode,
                            "objects": [{k: o.get(k) for k in ("label", "kind", "regions", "alert", "outside", "near", "crossed",
                                                               "track", "conf", "box")} for o in objs]})
+        raw = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR) if jpg else None
         for c in classes:
             name = f"{cam}_{c}_{ts}.jpg"
+            pic = self.alert_picture(raw, [o for o in objs if o.get("cls") == c], wall) if raw is not None else None
+            if pic is not None:
+                ok, enc = cv2.imencode(".jpg", pic, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                data = enc.tobytes() if ok else jpg
+            else:
+                data = jpg
             side = os.path.join(self.incoming, name[:-4] + ".json")
             with open(side + ".part", "w") as f:
                 f.write(meta)
             os.replace(side + ".part", side)
             tmp = os.path.join(self.incoming, f".{name}.part")          # renamed when complete: the dashboard sees a finished file
             with open(tmp, "wb") as f:
-                f.write(jpg)
+                f.write(data)
             os.replace(tmp, os.path.join(self.incoming, name))
             self.counts[(cam, c)] += 1
             log("IMAGE", name, f"({len(objs)} object(s))")
+
+    @staticmethod
+    def alert_picture(raw, objs, wall):
+        """(5 Dec 2026, the user) a saved / alert picture: the raw frame + ONLY the box(es) of what caused it (its class),
+        labelled in plain words, + the time. No regions, lines, gate marks or other boxes (the live view keeps those)."""
+        img = raw.copy()
+        H, W = img.shape[:2]
+        for o in objs:
+            b = o.get("box")
+            if not b:
+                continue
+            c = o.get("cls")
+            col = COLORS.get(c, (160, 160, 160))
+            p1, p2 = (int(b[0] * W), int(b[1] * H)), (int((b[0] + b[2]) * W), int((b[1] + b[3]) * H))
+            cv2.rectangle(img, p1, p2, (0, 0, 0), 5, cv2.LINE_AA)
+            cv2.rectangle(img, p1, p2, col, 3, cv2.LINE_AA)
+            txt = PLAIN.get(c, o.get("label") or "")
+            if o.get("crossed"):
+                txt = "Crossed the wall"
+            elif c == Z.BREACH and Z.CROSSED_REGION in (o.get("regions") or []):
+                txt = "Climbing the wall"
+            y = p1[1] - 8 if p1[1] > 24 else p2[1] + 20
+            cv2.putText(img, txt, (p1[0], y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(img, txt, (p1[0], y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2, cv2.LINE_AA)
+        stamp = wall.strftime("%d %b %Y %H:%M:%S")
+        cv2.putText(img, stamp, (10, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.putText(img, stamp, (10, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
+        return img
 
     def flush_held(self):
         """on stop: frames still held are written (a stop right after a short appearance must not lose it)"""

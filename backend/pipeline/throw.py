@@ -546,7 +546,7 @@ class ThrowDetector:
     def alert_image(self, ev, full, label: str = ""):
         """the alert's picture (30 Nov 2026, the user): the camera's whole frame in colour (`full`, BGR, taken just after
         the throw) with the object IN THE AIR — a round patch of the crossing frame's own colour band copy put back where
-        the object was, a ring around it — and its whole path (red, a dot a frame) + the wall line. Only drawing: no
+        the object was, a ring around it — and its whole path (red, a dot a frame); no wall line (5 Dec 2026). Only drawing: no
         detection, a few ms once per throw. No colour copy of the crossing frame kept → the ring + path on the frame."""
         cv2, np = self.cv2, self.np
         img = np.ascontiguousarray(full[:, :, :3]).copy()
@@ -577,8 +577,7 @@ class ThrowDetector:
                     roi = img[py:py + h, px:px + w]
                     roi[m > 0] = part[:h, :w][m > 0]
         clean = img.copy()                                               # (the object, before the path is drawn on it)
-        for line, _o in self.perims:
-            cv2.polylines(img, [np.array([P(x, y) for x, y in line], np.int32)], False, (0, 200, 255), 3, cv2.LINE_AA)
+        # (5 Dec 2026, the user) no perimeter line on the alert picture: the raw frame + the throw's path + the ring only
         pts = np.array([P(x, y) for _f, x, y in ev["track"]], np.int32)
         cv2.polylines(img, [pts], False, (0, 0, 0), 6, cv2.LINE_AA)
         cv2.polylines(img, [pts], False, (0, 0, 255), 3, cv2.LINE_AA)
