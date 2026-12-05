@@ -177,6 +177,7 @@ gie-unique-id=1
 process-mode=1
 network-type=0
 cluster-mode=2
+workspace-size={ws}
 infer-dims=3;{h};{w}
 maintain-aspect-ratio=1
 symmetric-padding=1
@@ -192,6 +193,11 @@ topk=100
 
 
 _DIMS: dict = {}
+# TensorRT's working memory for trying layer options while it builds an engine. Without it nvinfer gives the builder
+# its default (~450 MB): enough for a 640 model, not for a 960 one at batch 4 ("Device memory is insufficient" →
+# "Error Code 10: Could not find any implementation" → SIGSEGV, 5 Dec 2026). Used only at the build; a built engine
+# keeps the memory its chosen layers need.
+BUILD_WORKSPACE_MB = 2048
 
 
 def input_hw(onnx_path: str) -> tuple:
@@ -216,7 +222,7 @@ def pgie_text(model: dict, engine: str, batch: int, th: float, keep: Optional[li
     lab = Path(model["path"]).with_name(Path(model["path"]).stem + ".labels.txt")
     drop = [str(i) for i, l in enumerate(model["labels"]) if keep and l not in keep]
     h, w = input_hw(model["path"])
-    return PGIE_T.format(onnx=model["path"], engine=engine, h=h, w=w, labels=lab, batch=batch, nc=len(model["labels"]), lib=YOLO_LIB, th=th,
+    return PGIE_T.format(onnx=model["path"], engine=engine, h=h, w=w, ws=BUILD_WORKSPACE_MB, labels=lab, batch=batch, nc=len(model["labels"]), lib=YOLO_LIB, th=th,
                          interval=max(0, int(every) - 1), filt=f"filter-out-class-ids={';'.join(drop)}\n" if drop else "")
 
 
