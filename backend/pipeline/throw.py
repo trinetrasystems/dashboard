@@ -44,7 +44,10 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
             "fit_rms_per_size": 0.35, "accept_straight_line": True, "trim_from_points": (7, 10),
             "x_degree": 2, "dirs": ("in", "out"), "var_init": 0, "clutter_frac": 0.5, "stall_px": 0.5, "max_stalls": 0,
             "max_spots": 60, "max_tracks": 120, "min_path_px": 40, "stationary_after": 8, "crop_px": 96, "keep_frames": 16,
-            "vehicle_ioa": 0.2, "min_cross_deg": 15.0, "min_across_px": 20}
+            "vehicle_ioa": 0.2, "vehicle_margin": 0.25, "min_cross_deg": 15.0, "min_across_px": 20}
+# vehicle_margin (5 Dec 2026, the user, PV model live): a vehicle box is widened by this fraction of its width / height on
+# every side before the spot test — the motion at a passing vehicle's edge (a motorbike's front wheel, a tractor
+# trolley's load just outside its box) made "thrown out / in" alerts at the gate opening.
 # vehicle_ioa (5 Dec 2026, the user): a spot more than this much (of its own area) on a vehicle box of the frame is
 # dropped, as on a person (person_ioa) — a vehicle passing along the gate (a load of drums on a tempo, the bus front)
 # made "throws" on the gate camera.
@@ -310,6 +313,8 @@ class ThrowDetector:
         nlab, _lab, st, cent = cv2.connectedComponentsWithStats(fg)
         x0, y0 = self.box[0], self.box[1]
         lo, hi = self.c["blob_area_px"]
+        m = float(self.c.get("vehicle_margin", 0))
+        wide = [(v[0] - m * v[2], v[1] - m * v[3], v[2] * (1 + 2 * m), v[3] * (1 + 2 * m)) for v in (vehicles or ())]
         spots = []
         for j in range(1, nlab):
             a = int(st[j, cv2.CC_STAT_AREA])
@@ -319,7 +324,7 @@ class ThrowDetector:
             if persons and any(self._ioa((bx, by, bw, bh), p) > self.c["person_ioa"] for p in persons):
                 self.stats["spots_on_person"] += 1
                 continue
-            if vehicles and any(self._ioa((bx, by, bw, bh), v) > self.c["vehicle_ioa"] for v in vehicles):
+            if wide and any(self._ioa((bx, by, bw, bh), v) > self.c["vehicle_ioa"] for v in wide):
                 self.stats["spots_on_vehicle"] += 1
                 continue
             spots.append((float(cent[j][0] + x0), float(cent[j][1] + y0), a))
@@ -711,6 +716,20 @@ if __name__ == "__main__":                                              # python
             cv2.circle(img, (int(vx + 60 - x0), int(420 + (-20 * k + 2.0 * k * k) - y0)), 4, 20, -1)
         evs += det.feed(f, f / 30, img, [], None, vehicles=[(vx, 300, 160, 400)] if f > 30 else [])
     assert not evs and det.stats["spots_on_vehicle"] > 0, det.summary()
+    # (5 Dec 2026) motion just OUTSIDE a passing vehicle's box (a motorbike's front wheel, a trolley load): ignored too
+    for margin, want in ((0.0, 1), (0.25, 0)):
+        det = ThrowDetector(zone, {"warmup": 20, "vehicle_margin": margin}, camera="test")
+        evs = []
+        for f in range(80):
+            img = cv2.add(base, rng.integers(0, 4, base.shape, dtype=np.uint8))
+            if 40 <= f < 59:
+                k = f - 40
+                cv2.circle(img, (int(500 + 22 * k - x0), int(420 + (-20 * k + 2.0 * k * k) - y0)), 4, 20, -1)
+            # the spot moves WITH a vehicle, 30 px ahead of its box's front edge (a motorbike's front wheel): the box
+            # widened by vehicle_margin (0.25 x 200 px = 50 px) covers it, the plain box does not
+            sx = 500 + 22 * max(0, f - 40)
+            evs += det.feed(f, f / 30, img, [(1500, 300, 40, 120)], vehicles=[(sx - 30 - 200, 250, 200, 500)] if 38 <= f < 61 else [])
+        assert len(evs) == want, (margin, evs, det.summary())
     det = ThrowDetector(zone, {"warmup": 20}, camera="test")                # a parked car elsewhere: the throw is found
     evs = []
     for f in range(80):

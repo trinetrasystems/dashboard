@@ -301,6 +301,23 @@ def climb_on_line(box, line, low_frac: float = CLIMB_LOW_FRAC, steep_deg: float 
     return False
 
 
+RIDER_IOA = 0.3                                       # (5 Dec 2026) this much of a person box on a vehicle box = a rider
+
+
+def on_vehicle(box, vehicles, ioa: float = RIDER_IOA, margin: float = 0.15) -> bool:
+    """a person box mostly on a (slightly widened) vehicle box: a rider on a motorbike / scooter / tractor or a person in
+    a vehicle — never a climber (5 Dec 2026, the user: a rider stopping at the gate opening on the perimeter line was
+    'Person climbing over the wall'). Boxes (left, top, width, height) in the same units."""
+    area = max(1e-9, box[2] * box[3])
+    for v in vehicles or ():
+        vx, vy, vw, vh = v[0] - margin * v[2], v[1] - margin * v[3], v[2] * (1 + 2 * margin), v[3] * (1 + 2 * margin)
+        ix = max(0.0, min(box[0] + box[2], vx + vw) - max(box[0], vx))
+        iy = max(0.0, min(box[1] + box[3], vy + vh) - max(box[1], vy))
+        if ix * iy / area > ioa:
+            return True
+    return False
+
+
 def climb_pose(label: str, box, zone, frame_w: float, frame_h: float) -> bool:
     """Fix A for one detection (box in pixels): a person (not a model's outside-person) whose box a perimeter line runs
     through the way a climber's does (climb_on_line), not in a no-detection region. Geometry of one frame only."""
@@ -988,4 +1005,10 @@ if __name__ == "__main__":                            # python3 zones.py: self-t
     for k in range(100):
         ch.update("c", k, True, (0.5, 0.5), float(k))
     ch.prune(200.0); assert not ch.t
+    # a rider is no climber (5 Dec 2026): a person box mostly on a vehicle box; a pedestrian beside a car is still a person
+    bike = (1080, 700, 180, 180)                                                # the motorbike at the gate opening
+    assert on_vehicle((1090, 650, 140, 230), [bike])                            # the rider sitting on it
+    assert not on_vehicle((1400, 600, 60, 250), [bike])                         # a person 1 m away
+    assert not on_vehicle((1090, 650, 140, 230), [])                            # no vehicle in the frame
+    assert not on_vehicle((1295, 600, 60, 250), [bike])                         # walking just past its back wheel
     print("zones self-test ok")

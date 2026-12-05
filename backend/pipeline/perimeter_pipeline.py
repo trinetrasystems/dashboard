@@ -716,6 +716,13 @@ class App:
         cam = self.cams[self.pad_cam.get(fm.pad_index, fm.pad_index % len(self.cams))]; self.frames += 1; self.fps_cnt[cam] += 1
         zone = self.zones.get(cam) or {}
         objs, boxes, counted = [], [], []
+        veh = []                                              # (5 Dec 2026) this frame's vehicle boxes: a rider is no climber
+        lo = fm.obj_meta_list
+        while lo:
+            o = pyds.NvDsObjectMeta.cast(lo.data)
+            if 0 <= o.class_id < len(self.labels) and Z.is_vehicle(self.labels[o.class_id]):
+                r = o.rect_params; veh.append((r.left, r.top, r.width, r.height))
+            lo = lo.next
         lo = fm.obj_meta_list
         while lo:
             o = pyds.NvDsObjectMeta.cast(lo.data); r = o.rect_params
@@ -723,7 +730,7 @@ class App:
             b = (r.left, r.top, r.width, r.height)
             tid = int(o.object_id) if o.object_id < 2**53 else None
             # climbing (5 Dec 2026): on the line the climber's way (legs / hips) for CLIMB_HOLD_S, the same person
-            climbing = self.climb.update(cam, tid, Z.climb_pose(lab, b, zone, MUX_W, MUX_H),
+            climbing = self.climb.update(cam, tid, Z.climb_pose(lab, b, zone, MUX_W, MUX_H) and not Z.on_vehicle(b, veh),
                                          ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), time.monotonic()) \
                 if Z.target_of(lab) == "person" else None
             d = Z.describe(lab, b, zone, MUX_W, MUX_H, climbing=climbing)
