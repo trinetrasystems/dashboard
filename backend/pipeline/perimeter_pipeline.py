@@ -60,6 +60,7 @@ from savepolicy import SavePolicy
 from scene import ModeDetector, Parked, Sampler, busy, saturation
 from throw import ThrowDetector
 from bank import landing_layout
+import gates as G
 
 ROOT = os.environ.get("PERIMETER_ROOT", "/root/PERIMETER")
 DATA = os.environ.get("TRINETRA_DATA", f"{ROOT}/data")
@@ -85,7 +86,7 @@ LANDING_STATE = f"{SHM}/perimeter_landing_state.json"
 SUPPRESS_LABELS = {"train"} | Z.VEHICLE_LABELS          # moving vehicles: never a landed object (+ a site model's "vehicle")
 COUNT_COL = (255, 220, 0)                                 # BGR: the counting lines (cyan), as the zone editor
 ZONE_COL = {"alert": (40, 40, 220), "watch": (220, 140, 40), "near": (247, 85, 168), "inside": (212, 182, 6), "ignore": (90, 90, 90),
-            "band": (21, 204, 250), "landing": (22, 204, 132)}                  # BGR, as the zone editor
+            "band": (21, 204, 250), "landing": (22, 204, 132), "gate": (255, 255, 255)}                  # BGR, as the zone editor
 COLORS = {Z.BREACH: (64, 64, 255), Z.OUTSIDE_PERSON: (0, 170, 255), Z.OUTSIDE_OBJECT: (0, 200, 255),
           Z.ZONE_PERSON: (230, 150, 40), Z.ZONE_OBJECT: (230, 170, 80)}   # BGR
 _LOG_LOCK = threading.Lock()
@@ -184,6 +185,8 @@ class App:
         self._wd = (0, 0, time.monotonic())
         os.makedirs(SNAPS, exist_ok=True); os.makedirs(self.incoming, exist_ok=True)
         self.crossing = Z.LineCrossing()
+        self.gates = G.GateMonitor(self.cfg.get("gates_dir") or f"{DATA}/ds/gates")   # gate open / closed (5 Dec 2026)
+        self.gate_off, self.gate_state = {}, {}            # camera → {(perimeter, segment): gate} silenced / {gate: state}
         cc = self.cfg.get("climb_cfg") or {}                # optional: {"hold_s": 2.0, "gap_s": 0.6} (zones.ClimbHold)
         self.climb = Z.ClimbHold(**{k: float(cc[k]) for k in ("hold_s", "gap_s", "forget_s", "anon_r") if k in cc})
         self.counter = Z.VehicleCounter()                  # vehicles over the counting lines (the Vehicles tab)
@@ -381,9 +384,37 @@ class App:
                 return True
         return False
 
+    def gate_muted(self, cam, zone, p, what):
+        """(5 Dec 2026, the user) p = a point (fractions of the frame) where something went over the line: on the segment of
+        an OPEN gate (gates.py) → True (logged, nothing raised)"""
+        off = self.gate_off.get(cam)
+        if not off or p is None:
+            return False
+        g = off.get(Z.segment_at(p, zone))
+        if g:
+            log(f"GATE {cam}: {what} at the open gate {g!r}: not alerted")
+        return bool(g)
+
+    def gate_step(self, cam, zone, clean, boxes, now):
+        """every snapshot (2 s): the camera's gates open / closed (gates.py) → the silenced segments + state"""
+        try:
+            sx, sy = OUT_W / MUX_W, OUT_H / MUX_H
+            bx = [(l * sx, t * sy, w * sx, h * sy) for (l, t, w, h), _c, _lab, _f in boxes]
+            for ln in self.gates.check(cam, zone, cv2.cvtColor(clean, cv2.COLOR_BGR2GRAY), bx, now):
+                log(f"GATE {cam}: {ln}")
+            self.gate_off[cam] = self.gates.off(cam, zone, now)
+            self.gate_state[cam] = self.gates.states(cam, zone, now)
+        except Exception as e:                                 # never stop the pipeline for it; fail-safe = closed
+            self.gate_off[cam] = {}
+            log(f"GATE {cam}: check failed, gates counted as closed: {e!r}")
+
     def write_throw(self, cam, det, ev, wall, mode):
         self.throw_n[(cam, "throws")] += 1
         ev = {**ev, "thrower": self.thrower_at(cam, ev)}
+        cx = (ev.get("crossing_xy") or (None, None))
+        if ev["thrower"] and cx[0] is not None and \
+                self.gate_muted(cam, self.zones.get(cam) or {}, (cx[0] / MUX_W, cx[1] / MUX_H), f"throw {ev.get('dir', 'in')}"):
+            ev = {**ev, "thrower": False, "gate_open": True}
         day = wall.strftime("%Y%m%d")
         d = os.path.join(self.throws_dir, day)
         name = f"{cam}_{wall.strftime('%Y%m%d-%H%M%S')}-{wall.microsecond // 1000:03d}.jpg"
@@ -397,7 +428,7 @@ class App:
                         f.write(jpg.tobytes())
                     os.replace(os.path.join(d, "." + name + ".part"), os.path.join(d, name))
                     self.throw_n[(cam, "images_" + day)] += 1
-                    if ev["thrower"]:                          # nobody near the wall at the throw: logged only
+                    if ev["thrower"]:                          # nobody near the wall / an open gate: logged only
                         self.throw_to_dashboard(cam, ev, self.throw_alert_jpg(cam, det, ev, wall) or jpg.tobytes(), wall, mode)
             with open(os.path.join(self.throws_dir, "events.jsonl"), "a") as f:
                 f.write(json.dumps(ev) + "\n")
@@ -758,13 +789,15 @@ class App:
             b = (r.left, r.top, r.width, r.height)
             tid = int(o.object_id) if o.object_id < 2**53 else None
             # climbing (5 Dec 2026): on the line the climber's way (legs / hips) for CLIMB_HOLD_S, the same person
-            climbing = self.climb.update(cam, tid, Z.climb_pose(lab, b, zone, MUX_W, MUX_H) and not Z.on_vehicle(b, veh),
+            climbing = self.climb.update(cam, tid, Z.climb_pose(lab, b, zone, MUX_W, MUX_H, off=self.gate_off.get(cam) or ())
+                                         and not Z.on_vehicle(b, veh),
                                          ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), time.monotonic()) \
                 if Z.target_of(lab) == "person" else None
             d = Z.describe(lab, b, zone, MUX_W, MUX_H, climbing=climbing)
             if Z.target_of(lab) == "person" and not Z.on_vehicle(b, veh) and self.crossing.update(   # a rider never crosses
                                                                                             # (5 Dec 2026); no-detection region: zones.py
-                    cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone, time.monotonic()):
+                    cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone, time.monotonic()) \
+                    and not self.gate_muted(cam, zone, self.crossing.out_foot.get((cam, tid)), f"person (track {tid}) crossed"):
                 d = dict(d or {"kind": "person", "regions": [], "alert": False, "outside": False, "near": False})
                 d.update(alert=True, crossed=True, regions=d["regions"] + [Z.CROSSED_REGION])
                 log(f"CROSSED {cam}: person (track {tid}) crossed the perimeter line")
@@ -822,10 +855,15 @@ class App:
             except OSError as e:
                 log("normal frame not written:", repr(e)); self.sampler.busy_now(j, cam, now)
         if not (due or hold or snap): return
-        img = self.frame_image(full, zone, boxes)
+        if snap:
+            clean = cv2.resize(full, (OUT_W, OUT_H), interpolation=cv2.INTER_AREA)       # for drawing zones: no drawings on it
+            if self.gates.has(cam, zone):
+                self.gate_step(cam, zone, clean, boxes, now)
+            elif cam in self.gate_off:                          # its gate regions removed
+                self.gate_off.pop(cam, None); self.gate_state.pop(cam, None)
+        img = self.frame_image(full, zone, boxes, self.gate_state.get(cam))
         if snap:
             self.last_snap[cam] = now
-            clean = cv2.resize(full, (OUT_W, OUT_H), interpolation=cv2.INTER_AREA)       # for drawing zones: no drawings on it
             tmp = f"{SNAPS}/{cam}.clean.tmp.jpg"; cv2.imwrite(tmp, clean, [cv2.IMWRITE_JPEG_QUALITY, 85]); os.replace(tmp, f"{SNAPS}/{cam}.clean.jpg")
             tmp = f"{SNAPS}/{cam}.tmp.jpg"; cv2.imwrite(tmp, img, [cv2.IMWRITE_JPEG_QUALITY, 80]); os.replace(tmp, f"{SNAPS}/{cam}.jpg")
         if due or hold:
@@ -927,10 +965,19 @@ class App:
             log("frame copy failed:", repr(e)); return None
         return cv2.cvtColor(full, cv2.COLOR_RGBA2BGR)
 
-    def frame_image(self, full, zone, boxes):
-        """the frame at 960x540 with the zones and the boxes drawn"""
+    def frame_image(self, full, zone, boxes, gates=None):
+        """the frame at 960x540 with the zones and the boxes drawn (+ each gate's state: green OPEN, white CLOSED)"""
         img = cv2.resize(full, (OUT_W, OUT_H), interpolation=cv2.INTER_AREA)
         draw_zones(img, zone)
+        for r in Z.regions(zone, "gate") if gates else ():
+            st = gates.get(r["name"]) or {}
+            col = (60, 220, 60) if st.get("silent") else (255, 255, 255)
+            pts = np.array([(int(p[0] * OUT_W), int(p[1] * OUT_H)) for p in r["points"]], np.int32)
+            cv2.polylines(img, [pts], True, col, 3, cv2.LINE_AA)
+            txt = f"{r['name']}: {'OPEN - line off' if st.get('open') else 'CLOSED' + (' (line off 15 s)' if st.get('silent') else '')}"
+            x, y = int(pts[:, 0].min()), int(pts[:, 1].max()) + 18
+            cv2.putText(img, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(img, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 2, cv2.LINE_AA)
         sx, sy = OUT_W / MUX_W, OUT_H / MUX_H
         for (l, t, w, h), cls, lab, conf in boxes:
             col = COLORS.get(cls, (160, 160, 160))
@@ -991,6 +1038,7 @@ class App:
                         "images": {c: n for (cam, c), n in self.counts.items() if cam == s["name"]},
                         "throw_stats": self.throw_stats(s["name"]), "throw_dir": s.get("throw_dir") or "both",
                         "vehicles": {f"{ln} {way}": n for (cam, ln, way), n in self.vcount.items() if cam == s["name"]},
+                        "gates": self.gate_state.get(s["name"]) or None,
                         "landing": (land.get(s["name"]) or {"status": "starting" if self.land_proc else
                                     "no memory yet (Recordings → Normal frames, then Build landing memory)"})
                                    if s["name"] in self.land else None}

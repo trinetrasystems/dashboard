@@ -64,9 +64,9 @@ PERIMETER_CLASSES = {BREACH.lower(), OUTSIDE_PERSON, OUTSIDE_OBJECT}
 PERSON_LABELS = {"person", "people", "pedestrian", "human", "outside-person"}
 VEHICLE_LABELS = {"vehicle", "car", "motorcycle", "motorbike", "bicycle", "bus", "truck", "van", "auto", "scooter"}
 MAX_COUNTS = 4                                        # counting lines per camera
-KINDS = ("alert", "watch", "near", "inside", "ignore", "band", "landing")
-DETECTION_KINDS = ("band", "landing")                 # for the throw / landing detection, not for person / object rules
-TEAM_KINDS = ("near", "inside", "band", "landing")              # drawn on the DeepStream page only (the client's editor keeps them)
+KINDS = ("alert", "watch", "near", "inside", "ignore", "band", "landing", "gate")
+DETECTION_KINDS = ("band", "landing", "gate")                 # for the throw / landing detection, not for person / object rules
+TEAM_KINDS = ("near", "inside", "band", "landing", "gate")              # drawn on the DeepStream page only (the client's editor keeps them)
 MAX_PER_KIND = {"band": 4, "landing": 4}
 GROUND_KINDS = ("near", "inside")                     # an outside / inside area can also be a landing-memory area
 MAX_GROUND = 6
@@ -268,7 +268,7 @@ def _clip(a, b, rect):
 
 
 def climb_on_line(box, line, low_frac: float = CLIMB_LOW_FRAC, steep_deg: float = CLIMB_STEEP_DEG,
-                  steep_mid: float = CLIMB_STEEP_MID, below_frac: float = CLIMB_BELOW_FRAC) -> bool:
+                  steep_mid: float = CLIMB_STEEP_MID, below_frac: float = CLIMB_BELOW_FRAC, skip=()) -> bool:
     """box = (left, top, width, height) as fractions of the frame: a person box the perimeter line runs through the way a
     CLIMBER's does (5 Dec 2026, the user: the gate camera's false "climbing" alerts). Before, any box the line touched
     was a climber (box_on_line): a person walking through the open gate (the gate-top line across the head / chest) or
@@ -294,8 +294,8 @@ def climb_on_line(box, line, low_frac: float = CLIMB_LOW_FRAC, steep_deg: float 
     m = (1 - steep_mid) / 2 * w
     mid = (l + m, b - low_frac * h, r - m, b)
     pts = [_pt(p) for p in line]
-    for a, c in zip(pts, pts[1:]):
-        if not _clip(a, c, low):
+    for i, (a, c) in enumerate(zip(pts, pts[1:])):
+        if i in skip or not _clip(a, c, low):         # skip: segments of an OPEN gate (gates.py) — no climbing there
             continue
         ang = math.degrees(math.atan2(abs(c[1] - a[1]), abs(c[0] - a[0]) * ASPECT))
         if ang > steep_deg:
@@ -344,7 +344,7 @@ def on_vehicle(box, vehicles, ioa: float = RIDER_IOA, margin: float = 0.15) -> b
     return False
 
 
-def climb_pose(label: str, box, zone, frame_w: float, frame_h: float) -> bool:
+def climb_pose(label: str, box, zone, frame_w: float, frame_h: float, off=()) -> bool:
     """Fix A for one detection (box in pixels): a person (not a model's outside-person) whose box a perimeter line runs
     through the way a climber's does (climb_on_line), not in a no-detection region. Geometry of one frame only."""
     lab = (label or "").strip().lower()
@@ -354,7 +354,7 @@ def climb_pose(label: str, box, zone, frame_w: float, frame_h: float) -> bool:
     if ignored(((box[0] + box[2] / 2) / frame_w, (box[1] + box[3]) / frame_h), zone):
         return False
     fb = (box[0] / frame_w, box[1] / frame_h, box[2] / frame_w, box[3] / frame_h)
-    return any(climb_on_line(fb, q["points"]) for q in perimeters(zone))
+    return any(climb_on_line(fb, q["points"], skip={si for pi, si in off if pi == k}) for k, q in enumerate(perimeters(zone)))
 
 
 class ClimbHold:
@@ -479,6 +479,7 @@ class LineCrossing:
     def __init__(self, need: int = 3, forget_s: float = 10.0):
         self.need, self.forget_s = need, forget_s
         self.t = {}                                   # (camera, track) → [outside_run, inside_run_after, crossed, last]
+        self.out_foot = {}                            # (camera, track) → its last foot point outside (which gate it came by)
 
     def update(self, cam: str, track, foot, zone, now: float) -> bool:
         """foot = (x, y) as fractions of the frame → True exactly once, on the observation that completes a crossing"""
@@ -495,6 +496,7 @@ class LineCrossing:
             self.t[k] = st
             return False
         if side == "out":
+            self.out_foot[k] = foot
             if st[1]:                                 # back outside before the crossing completed: start again
                 st[0], st[1] = 0, 0
             st[0] += 1
@@ -512,6 +514,46 @@ class LineCrossing:
     def prune(self, now: float):
         for k in [k for k, v in self.t.items() if now - v[3] > self.forget_s]:
             del self.t[k]
+            self.out_foot.pop(k, None)
+
+
+GATE_PAD = 0.012                        # a gate region "covers" a line segment within this distance (frame heights) …
+GATE_SHARE = 0.2                        # … along at least this share of the segment's length
+
+
+def segment_at(p, zone):
+    """(perimeter index, segment index) of the perimeter segment nearest to p (fractions of the frame), or None"""
+    best, key = None, None
+    for k, q in enumerate(perimeters(zone or {})):
+        pts = q["points"]
+        for i in range(len(pts) - 1):
+            d = _dist_to_line(p, [pts[i], pts[i + 1]])
+            if best is None or d < best:
+                best, key = d, (k, i)
+    return key
+
+
+def gate_segments(zone) -> dict:
+    """{gate region name: {(perimeter index, segment index)}}: the perimeter segments each gate region covers (5 Dec 2026,
+    the user: an OPEN gate's line raises no climbing / crossing / throw). A segment is the gate's when GATE_SHARE of it
+    lies in the gate region or within GATE_PAD of it."""
+    out = {}
+    for r in regions(zone or {}, "gate"):
+        poly = r["points"]
+        ring = list(poly) + [poly[0]]
+        segs = set()
+        for k, q in enumerate(perimeters(zone or {})):
+            pts = [_pt(p) for p in q["points"]]
+            for i, (a, c) in enumerate(zip(pts, pts[1:])):
+                n, hit = 21, 0
+                for j in range(n):
+                    x = (a[0] + (c[0] - a[0]) * j / (n - 1), a[1] + (c[1] - a[1]) * j / (n - 1))
+                    if in_polygon(x, poly) or _dist_to_line(x, ring) <= GATE_PAD:
+                        hit += 1
+                if hit / n >= GATE_SHARE:
+                    segs.add((k, i))
+        out[r["name"]] = segs
+    return out
 
 
 def count_lines(zone) -> list:

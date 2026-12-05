@@ -17,11 +17,11 @@
  * ──────────────────────────────────────────────────────────────────────────── */
 function ZoneEditor(root, opts) {
   const COL = { line: '#f59e0b', alert: '#ef4444', watch: '#3b82f6', ignore: '#8a8f99', draft: '#14b8a6',
-                near: '#a855f7', inside: '#06b6d4', band: '#facc15', landing: '#84cc16', count: '#00dcff' };
+                near: '#a855f7', inside: '#06b6d4', band: '#facc15', landing: '#84cc16', gate: '#22c55e', count: '#00dcff' };
   const KIND = { alert: 'Old no-go area (no longer used)', watch: 'Watch region', ignore: 'No-detection region', near: 'Outside region', inside: 'Inside region',
-                 band: 'Throw band', landing: 'Landing zone' };
-  const SHORT = { alert: 'old no-go area — not used, removed on save', watch: 'watch', ignore: 'no detection', near: 'outside region', inside: 'inside region', band: 'throw band', landing: 'landing zone' };
-  const TEAM_KINDS = ['near', 'inside', 'band', 'landing'], REGION_TOOLS = ['watch', 'ignore', ...TEAM_KINDS];   // (no-go areas: gone 29 Nov 2026)
+                 band: 'Throw band', landing: 'Landing zone', gate: 'Gate (open / closed)' };
+  const SHORT = { alert: 'old no-go area — not used, removed on save', watch: 'watch', ignore: 'no detection', near: 'outside region', inside: 'inside region', band: 'throw band', landing: 'landing zone', gate: 'gate' };
+  const TEAM_KINDS = ['near', 'inside', 'band', 'landing', 'gate'], REGION_TOOLS = ['watch', 'ignore', ...TEAM_KINDS];   // (no-go areas: gone 29 Nov 2026)
   const team = !!opts.team;
   const HELP = {    // what to click, and WHY it is drawn (which alert needs it) — 29 Nov 2026: the user's order
     null: 'Draw in the numbered order: 1 and 2 for every camera, 3 recommended, 4 for throws. Objects left or thrown on the ground: keep “Watch for objects left here” ticked on the outside / inside region. Pick a tool, then click on the picture.',
@@ -30,6 +30,7 @@ function ZoneEditor(root, opts) {
     inside: '<b>3 · Inside region</b> (recommended) — the strip INSIDE along the wall. No alert of its own: it shows the inside, and a person here in the minute before a throw <b>out</b> is that throw\'s thrower (without it a throw out is only alerted when the thrower is in the outside region). With <b>“Watch for objects left here”</b> (ticked by default) anything new left or thrown in here = <b>Unattended object</b> / where a throw landed. Click its corners, close it, name it.',
     band: '<b>4 · Throw band</b> — needed for <b>Person throws something over the wall</b>. A thin strip along the wall top, a little above and below it — the perimeter line must run through it. Every frame is checked here for a small fast object crossing the line, thrown in or out. Keep it tight: trees, the road and lights must stay out.',
     landing: '<b>Landing zone</b> (only if needed: ground the outside / inside regions do not cover) — the ground where something thrown or left would lie (up to 4, inside and / or outside). The landing memory finds ANY new thing there — also what the detector has no name for (a packet, a bottle): right after a throw it says where the object landed; still there after the set time = <b>Unattended object</b>. Then collect its pictures on the Landing memory tab. Leave out moving things (trees, a busy path).',
+    gate: '<b>Gate</b> (only where a gate opens in the wall) — draw it over the gate itself where it stands when CLOSED (the panel or leaf that moves away when it opens). Every 2 s the picture there is compared with its closed / open pictures: while the gate is <b>open</b>, the perimeter line it covers and its throw band raise nothing (people and vehicles pass on purpose) — 15 s more after it closes. When unsure it counts as closed (alerts stay on). Its first closed / open pictures are set by the Trinetra team; it learns more by itself.',
     outside: '<b>Outside side</b> (only if no outside region is drawn) — click once anywhere outside the wall, near the line it belongs to.',
     ignore: '<b>No-detection region</b> (only if needed) — stops false alerts from a place you do not watch: a road, a neighbour\'s plot, a moving tree. Nothing there ever alerts — no person or object, no person on the line, no throw, no landing / left object. Click its corners, close it, name it.',
     count: '<b>Counting line</b> (Vehicles tab) — a line across the road or the gate where vehicles pass. Click its two ends (more points for a bend); <b>double-click</b> or <b>Enter</b> to finish. Then <b>click the In side</b>: a vehicle crossing the line towards that side counts <b>In</b>, the other way <b>Out</b>. Draw it where every vehicle passes fully in view, not at the picture\'s edge; parked vehicles are never counted.',
@@ -71,6 +72,7 @@ function ZoneEditor(root, opts) {
         <button data-tool="ignore" title="Only if needed: nothing there ever alerts">No-detection</button>
         <button data-tool="watch" title="Rarely: a place for a custom rule">Watch</button>
         ${team ? '<button data-tool="count" title="Vehicles tab: count vehicles In / Out over a line">Counting line</button>' : ''}
+        ${team ? '<button data-tool="gate" title="A gate in the wall: while it is open its line raises no alert">Gate</button>' : ''}
       </div>
       <button class="btn sm" data-ze="undo" title="Remove the last point (Ctrl+Z)">Undo</button>
       <button class="btn sm danger-ghost" data-ze="clear">Clear all</button>
@@ -218,7 +220,7 @@ function ZoneEditor(root, opts) {
   function meaning(p) {
     const z = S.zone;
     if (regions().some(r => r.kind === 'ignore' && inPoly(p, r.points))) return 'ignored';
-    const names = regions().filter(r => !['ignore', 'band', 'landing'].includes(r.kind) && inPoly(p, r.points));
+    const names = regions().filter(r => !['ignore', 'band', 'landing', 'gate'].includes(r.kind) && inPoly(p, r.points));
     const o = isOutside(p, z);
     const parts = [];
     names.filter(r => r.kind === 'near').forEach(r => parts.push(`OUTSIDE REGION “${r.name}” → loitering / unattended object after the time set`));
@@ -257,8 +259,8 @@ function ZoneEditor(root, opts) {
       const w = ctx.measureText(text).width + 10 * r; ctx.fillStyle = 'rgba(0,0,0,.65)'; ctx.fillRect(x - w / 2, y - 10 * r, w, 20 * r);
       ctx.fillStyle = col; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y); };
     const fill = { alert: 'rgba(239,68,68,.28)', watch: 'rgba(59,130,246,.25)', ignore: 'rgba(138,143,153,.35)',
-                   near: 'rgba(168,85,247,.22)', band: 'rgba(250,204,21,.16)', landing: 'rgba(132,204,22,.14)' };
-    z.regions.forEach(rg => { poly(rg.points, fill[rg.kind], COL[rg.kind], true, rg.kind === 'band' || rg.kind === 'landing' ? [8, 5] : []);
+                   near: 'rgba(168,85,247,.22)', band: 'rgba(250,204,21,.16)', landing: 'rgba(132,204,22,.14)', gate: 'rgba(34,197,94,.10)' };
+    z.regions.forEach(rg => { poly(rg.points, fill[rg.kind], COL[rg.kind], true, ['band', 'landing', 'gate'].includes(rg.kind) ? [8, 5] : []);
                               label(rg.name, centroid(rg.points), '#fff'); });
     const many = z.perimeters.length > 1;
     z.perimeters.forEach((q, k) => {
@@ -376,7 +378,7 @@ function ZoneEditor(root, opts) {
     });
   }
   function nextName(kind) {
-    const base = { alert: 'Alert', watch: 'Gate', ignore: 'No detection', near: 'Outside', inside: 'Inside', band: 'Band', landing: 'Landing', count: 'Line' }[kind];
+    const base = { alert: 'Alert', watch: 'Gate', ignore: 'No detection', near: 'Outside', inside: 'Inside', band: 'Band', landing: 'Landing', gate: 'Main gate', count: 'Line' }[kind];
     const list = kind === 'count' ? (S.zone.counts || []) : S.zone.regions;
     for (let i = 1; ; i++) if (!list.some(r => r.name.toLowerCase() === `${base} ${i}`.toLowerCase())) return `${base} ${i}`;
   }
