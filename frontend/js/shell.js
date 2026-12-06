@@ -552,28 +552,44 @@ document.head.insertAdjacentHTML('beforeend', `<style>
   @media (prefers-reduced-motion: reduce) { .alert-strip.crit { animation: none; } }
 </style>`);
 
+// (6 Dec 2026, the user) the alert sound is the user's own file (assets/alert.mp3, "censor beep", 2.1 s, raised to full
+// volume) played TWICE; until it has loaded (or if it cannot be decoded) two long 2 s beeps instead. Served with the
+// page (no internet needed).
+function loadAlertSound(c) {
+  if (ALERT_STRIP.buf || ALERT_STRIP.loading) return;
+  ALERT_STRIP.loading = fetch('/assets/alert.mp3').then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status))
+    .then(a => new Promise((ok, no) => c.decodeAudioData(a, ok, no)))
+    .then(buf => { ALERT_STRIP.buf = buf; })
+    .catch(() => { ALERT_STRIP.loading = null; });
+}
 function beep(critical) {
-  // (6 Dec 2026, the user) two LONG beeps, each 2 s, 0.5 s apart, as loud as the browser plays (a full-scale square
-  // tone at 1.5 kHz, where the ear is sensitive); the laptop's own volume sets the rest. Same for every alert.
   if (ALERT_STRIP.muted) return;
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
     ALERT_STRIP.ctx = ALERT_STRIP.ctx || new AC();
     const c = ALERT_STRIP.ctx;
     if (c.state === 'suspended') c.resume();
-    [0, 2.5].forEach((at) => {
+    loadAlertSound(c);
+    const buf = ALERT_STRIP.buf;
+    if (buf) {                                                     // the user's sound, two times (0.3 s apart)
+      [0, buf.duration + 0.3].forEach((at) => {
+        const src = c.createBufferSource(); src.buffer = buf; src.connect(c.destination); src.start(c.currentTime + 0.05 + at);
+      });
+      return;
+    }
+    [0, 2.5].forEach((at) => {                                     // fallback: two long beeps, 2 s each, full volume
       const t = c.currentTime + 0.05 + at, o = c.createOscillator(), g = c.createGain();
       o.type = 'square'; o.frequency.value = 1500;
       g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.95, t + 0.02);       // full loudness
+      g.gain.exponentialRampToValueAtTime(0.95, t + 0.02);
       g.gain.setValueAtTime(0.95, t + 1.97);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.0);      // 2 s long
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.0);
       o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + 2.02);
     });
   } catch (_) { /* no audio here */ }
 }
 ['click', 'keydown'].forEach(ev => document.addEventListener(ev, () => {         // browsers allow sound after a gesture
-  try { if (!ALERT_STRIP.ctx) ALERT_STRIP.ctx = new (window.AudioContext || window.webkitAudioContext)(); ALERT_STRIP.ctx.resume(); } catch (_) { }
+  try { if (!ALERT_STRIP.ctx) ALERT_STRIP.ctx = new (window.AudioContext || window.webkitAudioContext)(); ALERT_STRIP.ctx.resume(); loadAlertSound(ALERT_STRIP.ctx); } catch (_) { }
 }, { once: true }));
 
 async function refreshAlertStrip() {
