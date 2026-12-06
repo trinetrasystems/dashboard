@@ -186,9 +186,9 @@ applyTheme(getTheme());
 const NAV = [
   { section: null, items: [
     { icon: 'shield',     label: 'Live',            href: 'index.html',      need: 'live' },
+    { icon: 'car',        label: 'Vehicles',        href: 'vehicles.html',   need: 'live' },   // (6 Dec 2026, the user: right after Live)
     { icon: 'bell',       label: 'Alerts',          href: 'alerts.html',     need: 'live' },
     { icon: 'line-chart', label: 'Logs & Charts',   href: 'logs.html',       need: 'logs' },
-    { icon: 'car',        label: 'Vehicles',        href: 'vehicles.html',   need: 'live' },
   ]},
   { section: 'Site', items: [                         // team tools a Trinetra switch hands to the client (29 Nov 2026)
     { icon: 'map-pin',    label: 'Perimeter zones', href: 'site.html#zones',    need: '@zones' },
@@ -298,54 +298,87 @@ function openOwnPassword() {
   document.getElementById('own-pw-form').elements.current.focus();
 }
 
-/* ─── Sidebar (as Workplace Analytics) ─── */
+/* ─── Top bar (6 Dec 2026, the user: "all left side tabs to the top — intuitive and clean, nothing slides in or out"):
+ *  logo · the pages as tabs (the client's few pages as tabs; the switched-on Site tools and the Trinetra team's pages
+ *  each under one drop-down) · theme · the signed-in person (Change password, Sign out). Drawn into the page's
+ *  <aside id="sidebar">, which body.topnav turns into the bar (wa.css). A phone: the tabs swipe sideways. ─── */
+const NAV_DROP = { Site: 'Site tools', Trinetra: 'Trinetra' };
+function navActive(href) {
+  const page = currentPage();
+  return href === page || href === page + location.hash || (href.startsWith(page + '#') && !location.hash && href.endsWith('#zones'));
+}
+function markActiveNav() {
+  document.querySelectorAll('#sidebar [data-nav]').forEach(a => {
+    const on = navActive(a.getAttribute('href'));
+    a.classList.toggle('active', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('#sidebar .tn-menu .tn-drop').forEach(d => d.classList.toggle('active', !!d.parentElement.querySelector('[data-nav].active')));
+}
+function closeNavMenus(except) {
+  document.querySelectorAll('#sidebar .tn-menu.open').forEach(m => {
+    if (m === except) return;
+    m.classList.remove('open'); m.querySelector('[aria-expanded]').setAttribute('aria-expanded', 'false');
+  });
+}
+function openNavMenu(menu) {
+  const was = menu.classList.contains('open');
+  closeNavMenus();
+  if (was) return;
+  menu.classList.add('open');
+  const btn = menu.querySelector('[aria-expanded]'), pop = menu.querySelector('.tn-pop');
+  btn.setAttribute('aria-expanded', 'true');
+  const r = btn.getBoundingClientRect(), w = Math.max(pop.offsetWidth, 220);   // fixed: never cut by the swiping tab row
+  pop.style.top = `${Math.round(r.bottom + 6)}px`;
+  pop.style.left = `${Math.round(Math.max(8, Math.min(menu.classList.contains('tn-right-menu') ? r.right - w : r.left, innerWidth - w - 8)))}px`;
+  pop.querySelector('a, button')?.focus({ preventScroll: true });
+}
 function renderSidebar() {
   const el = document.getElementById('sidebar');
   if (!el) return;
-  const page = currentPage();
-  const groups = NAV.map(g => ({ ...g, items: g.items.filter(it => can(it.need)) })).filter(g => g.items.length).map(g => `
-    ${g.section ? `<div class="nav-section">${g.section}${g.section === 'Trinetra' ? ' <span class="nav-badge">team only</span>' : ''}</div>` : ''}
-    <nav class="nav">
-      ${g.items.map(it => `
-        <a class="nav-item ${it.href === page || it.href === page + location.hash ? 'active' : ''}" href="${it.href}">
-          ${icon(it.icon)}<span>${it.label}</span>
-        </a>`).join('')}
-    </nav>`).join('');
+  document.body.classList.add('topnav');
+  document.body.classList.remove('nav-collapsed', 'nav-open');
+  const link = (it, cls) => `<a class="${cls}" data-nav href="${it.href}">${icon(it.icon)}<span>${it.label}</span></a>`;
+  const groups = NAV.map(g => ({ ...g, items: g.items.filter(it => can(it.need)) })).filter(g => g.items.length);
+  const tabs = groups.map(g => NAV_DROP[g.section] && g.items.length > 1
+    ? `<div class="tn-menu"><button type="button" class="tn-tab tn-drop" aria-haspopup="true" aria-expanded="false">${icon(g.section === 'Trinetra' ? 'key' : 'map-pin')}<span>${NAV_DROP[g.section]}</span>${icon('chevron-down', 'tn-caret')}</button>
+         <div class="tn-pop" role="menu">${g.section === 'Trinetra' ? '<div class="tn-pop-head">Trinetra team only</div>' : ''}${g.items.map(it => link(it, 'tn-pop-item')).join('')}</div></div>`
+    : g.items.map(it => link(it, 'tn-tab')).join('')).join('');
   const who = {
     admin:   { name: ME.name || ME.username, role: `Administrator · ${ME.username}`, av: initials(ME.name || ME.username) },
     support: { name: 'Trinetra Support', role: ME.username ? `Trinetra team · ${ME.username}` : 'Trinetra team', av: 'TS' },
     user:    { name: ME.name || ME.username, role: `User · ${ME.username}`, av: initials(ME.name || ME.username) },
   }[ME.role] || { name: 'Signed out', role: '', av: '?' };
-  const action = (ME.own_password ? `<button class="side-action" id="change-pw" title="Change your password">${icon('key')}<span>Change password</span></button>` : '')
-    + `<button class="side-action" id="sign-out" title="Sign out">${icon('log-out')}<span>Sign out</span></button>`;
   el.innerHTML = `
-    <a class="brand" href="${firstAllowedPage() || 'index.html'}" aria-label="Trinetra Systems — Perimeter Security home">
-      <img class="brand-img client-logo" src="img/granules-logo.png" alt="Granules" width="142" height="49">
-      <div class="brand-name">Perimeter Security</div>
-    </a>
-    ${groups}
-    <div class="sidebar-user">
-      <div class="avatar sm">${escapeHtml(who.av)}</div>
-      <div class="who"><div class="who-name">${escapeHtml(who.name)}</div><div class="who-role">${escapeHtml(who.role)}</div></div>
-    </div>
-    ${action}`;
+    <a class="tn-brand" href="${firstAllowedPage() || 'index.html'}" aria-label="Perimeter Security home">
+      <img class="brand-img client-logo" src="img/granules-logo.png" alt="Granules" width="142" height="49"></a>
+    <nav class="tn-tabs" aria-label="Pages">${tabs}</nav>
+    <div class="tn-right">
+      <span class="tn-theme" id="tn-theme"></span>
+      <div class="tn-menu tn-right-menu"><button type="button" class="tn-user" aria-haspopup="true" aria-expanded="false" title="${escapeHtml(who.name)}">
+          <span class="avatar sm">${escapeHtml(who.av)}</span><span class="tn-user-name">${escapeHtml(who.name)}</span>${icon('chevron-down', 'tn-caret')}</button>
+        <div class="tn-pop" role="menu">
+          <div class="tn-pop-who"><b>${escapeHtml(who.name)}</b><small>${escapeHtml(who.role)}</small></div>
+          ${ME.own_password ? `<button type="button" class="tn-pop-item" id="change-pw">${icon('key')}<span>Change password</span></button>` : ''}
+          <button type="button" class="tn-pop-item" id="sign-out">${icon('log-out')}<span>Sign out</span></button>
+        </div></div>
+    </div>`;
+  const tb = document.getElementById('theme-btn');                     // the page's theme button moves into the bar
+  if (tb) document.getElementById('tn-theme').appendChild(tb);
+  markActiveNav();
   document.getElementById('sign-out')?.addEventListener('click', signOut);
-  document.getElementById('change-pw')?.addEventListener('click', openOwnPassword);
-  // Menu button: hides / shows the sidebar on a wide screen (remembered), opens it over the page on a narrow one
-  const open = (v) => document.body.classList.toggle('nav-open', v);
-  const btn = document.getElementById('menu-btn');
-  const wide = () => matchMedia('(min-width: 1101px)').matches;
-  const label = () => btn?.setAttribute('aria-label', wide() ? (document.body.classList.contains('nav-collapsed') ? 'Show menu' : 'Hide menu') : 'Open menu');
-  label();
-  btn?.addEventListener('click', () => {
-    if (!wide()) return open(true);
-    const c = document.body.classList.toggle('nav-collapsed');
-    try { localStorage.setItem('nav-collapsed', c ? '1' : ''); } catch { /* private mode */ }
-    label();
-    window.dispatchEvent(new Event('resize'));
-  });
-  btn && (btn.title = 'Hide / show the menu');
-  document.getElementById('sidebar-backdrop')?.addEventListener('click', () => open(false));
+  document.getElementById('change-pw')?.addEventListener('click', () => { closeNavMenus(); openOwnPassword(); });
+  if (!renderSidebar.wired) {                                           // once per page: close on a click outside, Esc, scroll
+    renderSidebar.wired = true;
+    el.addEventListener('click', (e) => { const b = e.target.closest('.tn-menu > button'); if (b) openNavMenu(b.parentElement); });
+    document.addEventListener('click', (e) => { if (!e.target.closest('#sidebar .tn-menu')) closeNavMenus(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNavMenus(); });
+    addEventListener('resize', () => closeNavMenus());
+    addEventListener('hashchange', markActiveNav);
+    const setH = () => document.documentElement.style.setProperty('--tn-h', `${el.offsetHeight}px`);
+    setH(); if (window.ResizeObserver) new ResizeObserver(setH).observe(el);
+  }
+  el.querySelector('.tn-tabs .active')?.scrollIntoView({ block: 'nearest', inline: 'center' });   // a phone: the current tab in view
 }
 
 /** sidebar + icons + theme button; acknowledging is shown only to those who may */

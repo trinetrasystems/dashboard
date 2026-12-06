@@ -1570,3 +1570,65 @@ body.sub-locked { background: var(--bg); min-height: 100vh; margin: 0; }
 .zoom-box.zoomed .zoom-hint { opacity: 0; }
 @media (max-width: 640px) { .zoom-hint { display: none; } }
 @media (prefers-reduced-motion: reduce) { .zoom-box img { transition: none !important; } }
+
+/* ═══ TOP BAR (6 Dec 2026, the user): the pages as tabs along the top instead of the side menu — logo · tabs ·
+   theme · the person. body.topnav (shell.js renderSidebar) turns <aside id="sidebar"> into the bar. ═══ */
+body.topnav .app { flex-direction: column; }
+body.topnav .sidebar, body.topnav.nav-open .sidebar {
+  position: sticky; top: 0; z-index: 45; width: auto; height: auto; transform: none; transition: none; box-shadow: 0 1px 0 var(--border), 0 4px 14px rgba(15, 23, 42, .05);
+  flex-direction: row; align-items: center; gap: 18px; padding: 8px 24px; overflow: visible;
+  border-right: 0; border-bottom: 1px solid var(--border); background: var(--surface);
+}
+body.topnav .menu-btn, body.topnav .icon-btn.menu-btn, body.topnav .sidebar-backdrop { display: none !important; }
+body.topnav .page-title { display: none; }                       /* the tab says where you are */
+body.topnav .page-sub { font-size: 19px; color: var(--text-muted); }
+body.topnav .main { padding-top: 18px; }
+body.topnav .alert-strip { top: var(--tn-h, 64px); }
+.tn-brand { flex: none; display: flex; align-items: center; }
+.tn-brand .brand-img.client-logo { width: 118px; height: auto; }
+.tn-tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.tn-tabs::-webkit-scrollbar { display: none; }
+.tn-tab { position: relative; display: inline-flex; align-items: center; gap: 8px; flex: none; height: 48px; padding: 0 14px;
+  border: 0; border-radius: 10px; background: none; color: var(--text-muted); font: inherit; font-size: 18.5px; font-weight: 600;
+  text-decoration: none; white-space: nowrap; cursor: pointer; }
+.tn-tab .ic { width: 20px; height: 20px; }
+.tn-tab:hover { background: var(--surface-2); color: var(--text); }
+.tn-tab.active { color: var(--primary); background: var(--primary-bg); }
+.tn-tab.active::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: -9px; height: 3px; border-radius: 3px; background: var(--primary); }
+.tn-tab:focus-visible, .tn-user:focus-visible, .tn-pop-item:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.tn-caret { width: 16px !important; height: 16px !important; transition: transform .15s; }
+.tn-menu.open .tn-caret { transform: rotate(180deg); }
+.tn-pop { display: none; position: fixed; z-index: 48; min-width: 230px; padding: 6px; border-radius: 12px; background: var(--surface);
+  border: 1px solid var(--border); box-shadow: var(--shadow-lg); }
+.tn-menu.open .tn-pop { display: block; }
+.tn-pop-head { padding: 8px 12px 6px; font-size: 14px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); }
+.tn-pop-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; border: 0; border-radius: 8px; background: none;
+  color: var(--text); font: inherit; font-size: 18px; text-align: left; text-decoration: none; cursor: pointer; white-space: nowrap; }
+.tn-pop-item .ic { width: 19px; height: 19px; color: var(--text-muted); }
+.tn-pop-item:hover { background: var(--surface-2); }
+.tn-pop-item.active { background: var(--primary-bg); color: var(--primary); font-weight: 600; }
+.tn-pop-item.active .ic { color: var(--primary); }
+.tn-pop-who { padding: 10px 12px 10px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.tn-pop-who b { display: block; font-size: 18px; }
+.tn-pop-who small { display: block; font-size: 15px; color: var(--text-dim); }
+.tn-right { flex: none; display: flex; align-items: center; gap: 8px; }
+.tn-theme:empty { display: none; }
+.tn-user { display: inline-flex; align-items: center; gap: 10px; height: 48px; padding: 0 10px 0 6px; border: 1px solid var(--border);
+  border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; font-size: 17px; font-weight: 600; cursor: pointer; }
+.tn-user:hover { background: var(--surface-2); }
+.tn-user .avatar.sm { width: 36px; height: 36px; }
+.tn-user-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1250px) { .tn-user-name { display: none; } .tn-tab { padding: 0 11px; font-size: 17.5px; } }
+@media (max-width: 1100px) { .tn-tab .ic { display: none; } .tn-tab .tn-caret { display: block; } }
+/* phone / tablet: logo + person on the first line, the tabs on their own line underneath — swipe sideways */
+@media (max-width: 900px) {
+  body.topnav .sidebar { flex-wrap: wrap; gap: 6px 10px; padding: 8px 12px 0; }
+  .tn-brand { order: 1; }
+  .tn-right { order: 2; margin-left: auto; }
+  .tn-tabs { order: 3; flex: 1 0 100%; padding-bottom: 8px; }   /* (no fade mask: it would clip the drop-down too) */
+  .tn-tab { height: 44px; font-size: 17px; padding: 0 12px; }
+  .tn-tab.active::after { bottom: -8px; }
+  .tn-brand .brand-img.client-logo { width: 104px; }
+  body.topnav .main { padding-top: 14px; }
+}
+@media (prefers-reduced-motion: reduce) { .tn-caret { transition: none; } }

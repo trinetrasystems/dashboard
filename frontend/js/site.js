@@ -20,7 +20,7 @@ function showTab(t) {
   document.querySelectorAll('#ds-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
   TABS.forEach(([k]) => { $(`tab-${k}`).hidden = k !== t; });
   history.replaceState(null, '', `#${t}`);
-  document.querySelectorAll('.nav-item').forEach(a => a.classList.toggle('active', a.getAttribute('href') === `site.html#${t}`));
+  if (typeof markActiveNav === 'function') markActiveNav();          // the top bar's Site tools: this tool marked
   if (t === 'zones' && ZE) ZE.open(ZE.camera);
   if (t === 'landing') loadLanding(true);
   if (t === 'liveview') renderLive();
