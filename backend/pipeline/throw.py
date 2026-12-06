@@ -681,7 +681,15 @@ class ThrowDetector:
 STRONG = {"min_speed": 30.0, "min_area": 40, "max_rms": 3.5, "min_path": 130, "parabola": True,
           "steep_deg": 65.0, "steep_min_rise": 40,
           "long_points": 10, "long_min_speed": 25.0, "long_max_rms": 2.0,
-          "short_min_speed": 35.0, "short_min_area": 60, "short_min_path": 100}
+          "short_min_speed": 35.0, "short_min_area": 60, "short_min_path": 100,
+          "big_min_area": 90, "big_min_speed": 40.0, "big_min_path": 150, "big_rms_per_path": 0.025,
+          "clean_min_area": 15, "clean_min_speed": 45.0, "clean_min_path": 150, "clean_max_rms": 1.5}
+# big_* (F3, 6 Dec 2026, the user's recordings 20261206-121319 / -121656: real throws at 12:13:38 and 12:19:04 measured
+# fit 5.07 / 4.97 px live — frames dropped make a real arc look bumpy — "weak_rough"): a BIG (>= big_min_area), fast,
+# long track may be as rough as big_rms_per_path of its path. Checked on all 1058 logged throws: only the user's throws
+# change; night glare (road 5 Dec 21:27), a night speck (gate 6 Dec 01:35) and leaves (road 5 Dec 10:33) were 40–71 px.
+# clean_* (F5, same day, 12:13:47: a real ball thrown out far away, 38 px, fit 1.02 → "weak_small"): a small spot is
+# strong when its arc is very clean, fast and long (pillar specks are slow / short / rough).
 # long_* (6 Dec 2026, the user's recording 20261206-112714: a real throw IN over the right gate, 17 points, a clean arc
 # (fit 1.57 px), measured 28.7 px/frame live → "weak_slow"): a LONG clean arc (>= long_points points, parabola, fit <=
 # long_max_rms) is strong from long_min_speed. Every slow false track of 6 Dec was 12–25 px/frame and short or rough.
@@ -704,9 +712,13 @@ def strong_throw(ev, seg=None, cfg=None):
         if ev.get("path_px", 0) < c["short_min_path"]:
             return "weak_short"
         c = {**c, "min_path": c["short_min_path"]}
-    if ev.get("area_px", 0) < c["min_area"]:
+    sp, path, fit, area = ev.get("speed_px_f", 0), ev.get("path_px", 0), ev.get("fit_rms", 99), ev.get("area_px", 0)
+    if area < c["min_area"] and not (not ev.get("short") and area >= c["clean_min_area"] and sp >= c["clean_min_speed"]
+                                     and path >= c["clean_min_path"] and fit <= c["clean_max_rms"]
+                                     and ev.get("curve") == "parabola"):
         return "weak_small"
-    if ev.get("fit_rms", 99) > c["max_rms"]:
+    if fit > c["max_rms"] and not (area >= c["big_min_area"] and sp >= c["big_min_speed"] and path >= c["big_min_path"]
+                                   and fit <= c["big_rms_per_path"] * path):
         return "weak_rough"
     if ev.get("path_px", 0) < c["min_path"]:
         return "weak_short"
