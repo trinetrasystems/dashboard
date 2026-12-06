@@ -1035,6 +1035,10 @@ class App:
             self.release_crossings(cam, now)
         if counted:
             self.write_counts(cam, zone, buf, fm, counted, wall)
+        if self.counter.skipped:                               # one vehicle = one count: the others, for the log
+            for c_cam, c_line, c_way, c_tid, why in self.counter.skipped:
+                log(f"COUNT {c_cam}: vehicle (track {c_tid}) {c_way.upper()} on {c_line} not counted: {why}")
+            self.counter.skipped.clear()
         if cam in self.throw_q:
             self.feed_throw(cam, buf, fm, boxes, now, wall)
             if cam in self.full_want:                          # a throw was just confirmed: its alert picture's frame

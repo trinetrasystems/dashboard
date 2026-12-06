@@ -44,9 +44,13 @@ check("drives up to the line, stops on it, backs off", run(path(0.5, 0.2, 0.5, 0
 check("bumper 2 % over the line, then back", run(path(0.5, 0.2, 0.5, 0.52, 15) + [(0.5, 0.52)] * 10 + path(0.5, 0.52, 0.5, 0.2, 15))[0], [])
 
 # ── U-turn, repeated passes ──────────────────────────────────────────────────
-check("U-turn: in, then out again", run(path(0.5, 0.2, 0.5, 0.9, 20) + path(0.5, 0.9, 0.5, 0.2, 20))[0], [("Gate", "in"), ("Gate", "out")])
-check("same track back and forth 3 times: one in + one out",
-      run((path(0.5, 0.2, 0.5, 0.9, 15) + path(0.5, 0.9, 0.5, 0.2, 15)) * 3)[0], [("Gate", "in"), ("Gate", "out")])
+# (6 Dec 2026, one vehicle = one count) back within track_s (30 s): the same vehicle — a truck cut off at the picture's
+# edge flips in → out in 1 s; a real U-turn after a stay counts both ways
+check("in, then out again 2 s later: one count", run(path(0.5, 0.2, 0.5, 0.9, 20) + path(0.5, 0.9, 0.5, 0.2, 20))[0], [("Gate", "in")])
+check("same track back and forth 3 times: one count",
+      run((path(0.5, 0.2, 0.5, 0.9, 15) + path(0.5, 0.9, 0.5, 0.2, 15)) * 3)[0], [("Gate", "in")])
+check("U-turn after a 40 s stay: in + out",
+      run(path(0.5, 0.2, 0.5, 0.9, 20) + [(0.5, 0.9)] * 400 + path(0.5, 0.9, 0.5, 0.2, 20))[0], [("Gate", "in"), ("Gate", "out")])
 
 # ── line ends ────────────────────────────────────────────────────────────────
 check("passes beyond the line's end: nothing", run(path(0.95, 0.2, 0.95, 0.9, 30))[0], [])
@@ -76,12 +80,42 @@ check("lost too long ago: not linked", o1 + o2, [])
 # ── two lines, cameras, regions ──────────────────────────────────────────────
 V = {"name": "Side", "points": [[0.6, 0.1], [0.6, 0.95]], "in": [0.9, 0.5]}       # vertical; In = right
 Z2 = {**ZONE, "counts": [H, V]}
-check("two lines: a path through both", run(path(0.4, 0.2, 0.8, 0.9, 40), zone=Z2)[0], [("Gate", "in"), ("Side", "in")])
+check("two lines: a path through both = one vehicle", run(path(0.4, 0.2, 0.8, 0.9, 40), zone=Z2)[0], [("Gate", "in")])
 check("vertical line, right to left = out", run(path(0.9, 0.3, 0.3, 0.3, 30), zone=Z2)[0], [("Side", "out")])
 vc = Z.VehicleCounter()
 a, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="gate", track=7, vc=vc)
 b, _ = run(path(0.5, 0.9, 0.5, 0.2, 30), cam="road", track=7, vc=vc)         # the same track number on another camera
 check("same track id on two cameras: counted apart", a + b, [("Gate", "in"), ("Gate", "out")])
+# one vehicle = one count across cameras (road camera, then gate camera seconds later)
+vc = Z.VehicleCounter()
+a, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="road", track=5, vc=vc)
+b, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="gate", track=9, vc=vc, t0=8.0)
+check("road camera in, gate camera in 8 s later: one in", a + b, [("Gate", "in")])
+check("…the gate camera's count is logged as skipped", [x[0] for x in vc.skipped], ["gate"])
+c, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="gate", track=11, vc=vc, t0=60.0)
+check("a vehicle a minute later: counted", c, [("Gate", "in")])
+vc = Z.VehicleCounter()                                              # two vehicles in a row: each camera sees both
+r1, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="road", track=1, vc=vc, t0=0.0)
+r2, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="road", track=2, vc=vc, t0=5.0)
+g1, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="gate", track=3, vc=vc, t0=6.0)
+g2, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="gate", track=4, vc=vc, t0=11.0)
+check("two vehicles in a row on both cameras: two in", r1 + r2 + g1 + g2, [("Gate", "in"), ("Gate", "in")])
+vc = Z.VehicleCounter()
+a, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="road", track=5, vc=vc)
+b, _ = run(path(0.5, 0.9, 0.5, 0.2, 30), cam="gate", track=9, vc=vc, t0=8.0)
+check("in on one camera, out on the other: both", a + b, [("Gate", "in"), ("Gate", "out")])
+vc = Z.VehicleCounter(site_s=0)
+a, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="road", track=5, vc=vc)
+b, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="gate", track=9, vc=vc, t0=8.0)
+check("site_s = 0: cameras counted apart", a + b, [("Gate", "in"), ("Gate", "in")])
+vc = Z.VehicleCounter()                                              # the tracker splits a vehicle: two ids, same spot
+a, _ = run(path(0.5, 0.2, 0.5, 0.9, 30), cam="road", track=1273, vc=vc)
+b, _ = run(path(0.52, 0.2, 0.52, 0.9, 30), cam="road", track=1278, vc=vc, t0=0.05)
+check("two track ids on one vehicle (same spot, same time): one in", a + b, [("Gate", "in")])
+vc = Z.VehicleCounter()
+a, _ = run(path(0.2 + 0.01, 0.2, 0.21, 0.9, 30), zone={**ZONE, "counts": [{**H, "points": [[0.05, 0.5], [0.95, 0.5]]}]}, cam="road", track=1, vc=vc)
+b, _ = run(path(0.8, 0.2, 0.8, 0.9, 30), zone={**ZONE, "counts": [{**H, "points": [[0.05, 0.5], [0.95, 0.5]]}]}, cam="road", track=2, vc=vc, t0=0.05)
+check("two vehicles side by side, far apart: two in", a + b, [("Gate", "in"), ("Gate", "in")])
 ZI = {**ZONE, "regions": [{"name": "Skip", "kind": "ignore", "points": [[0.4, 0.0], [0.6, 0.0], [0.6, 1.0], [0.4, 1.0]]}]}
 check("crossing inside a no-detection region: nothing", run(path(0.5, 0.2, 0.5, 0.9, 30), zone=ZI)[0], [])
 check("crossing beside the no-detection region: counted", run(path(0.7, 0.2, 0.7, 0.9, 30), zone=ZI)[0], [("Gate", "in")])

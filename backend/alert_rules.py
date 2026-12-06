@@ -597,8 +597,9 @@ class Engine:
         return self._store(conn, rule, camera, image, hit, start, int(dur), msg)
 
     def _parked(self, conn, rule, camera, image, hit, ts_local) -> Optional[dict]:
-        """Unattended vehicle: the vehicle standing longest in this picture; not again for the same vehicle (its "since"
-        within a minute of an earlier alert's, e.g. a picture sent twice)"""
+        """Unattended vehicle: the vehicle standing longest in this picture; not again for the same picture (sent twice).
+        The pipeline reports each parked vehicle once (its tracker keeps "reported" over restarts), so two vehicles
+        parked since the same minute on one camera are two alerts (6 Dec 2026: the "since" ±60 s check merged them)"""
         o = max(hit, key=lambda x: x.get("age_s") or 0)
         age = float(o.get("age_s") or 0)
         if age < rule["minutes"] * 60 - 5:          # the time was just made longer: the pipeline will send it again later
@@ -607,10 +608,17 @@ class Engine:
             since = datetime.fromisoformat(o["since"]) if o.get("since") else ts_local - timedelta(seconds=age)
         except ValueError:
             since = ts_local - timedelta(seconds=age)
-        if conn.execute("SELECT 1 FROM alerts WHERE rule_id=? AND camera=? AND presence_start>=? AND presence_start<=? LIMIT 1",
-                        (rule["id"], camera, (since - timedelta(seconds=60)).isoformat(timespec="seconds"),
-                         (since + timedelta(seconds=60)).isoformat(timespec="seconds"))).fetchone():
+        if conn.execute("SELECT 1 FROM alerts WHERE rule_id=? AND camera=? AND image=? LIMIT 1",
+                        (rule["id"], camera, image)).fetchone():
             return None
+        seen = self.__dict__.setdefault("_parked_seen", {})     # (camera, track, since) → when: the same vehicle again
+        key = (camera, o.get("track"), since.isoformat(timespec="minutes"))
+        if o.get("track") is not None and key in seen:
+            return None
+        seen[key] = ts_local
+        if len(seen) > 2000:
+            for k in sorted(seen, key=seen.get)[:1000]:
+                del seen[k]
         lab = (o.get("label") or "vehicle").strip()
         noun = "Vehicle" if lab.lower() in ("vehicle", "object", "") else lab[:1].upper() + lab[1:]
         at = {"near": " near the wall", "outside": " outside the wall"}.get(o.get("where"), "")

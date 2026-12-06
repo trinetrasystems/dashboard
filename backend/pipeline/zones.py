@@ -611,13 +611,29 @@ the line and backing off is no crossing). When the confirmed side changes, the p
     "out"; each track counts at most once per line and direction (a vehicle wobbling back and forth on the line is one
     vehicle). A track first seen already past the line has no old side: no count. The tracker can give a vehicle a new
     id right at the line: a new track appearing within `relink_r` of a track lost less than `relink_s` ago takes over
-    its state. Tracks not seen for `forget_s` are dropped (memory bounded)."""
+    its state. Tracks not seen for `forget_s` are dropped (memory bounded).
+
+    ONE VEHICLE = ONE COUNT (6 Dec 2026, the user: "three counting lines represent the same in and out; road camera and
+    gate camera both show two in and two out for the same vehicle"): every counting line of the site is the same
+    entrance. A crossing is counted only when it is not the same vehicle as a count already made:
+    - the same track (or the track it was relinked from) counted on this camera less than `track_s` ago — another line,
+      or the other way back (a big truck cut off at the picture's edge, or two lines a vehicle crosses at once);
+    - another track on this camera, the same way, less than `dup_s` ago and within `dup_r` (the tracker split it);
+    - a count the same way on ANOTHER camera less than `site_s` ago that no other count was matched to yet (the road
+      camera's line and the gate camera's lines are passed seconds apart: 3–8 s on 5–6 Dec). One-to-one, so two
+      vehicles in a row still count two. site_s = 0: cameras counted apart.
+    The first count wins (its picture is the one written); the others are kept in `skipped` for the log."""
 
     def __init__(self, need: int = 3, dead: float = 0.012, margin: float = 0.03, forget_s: float = 10.0,
-                 relink_s: float = 1.5, relink_r: float = 0.06):
+                 relink_s: float = 1.5, relink_r: float = 0.06, track_s: float = 30.0, dup_s: float = 3.0,
+                 dup_r: float = 0.10, site_s: float = 15.0):
         self.need, self.dead, self.margin, self.forget_s = need, dead, margin, forget_s
         self.relink_s, self.relink_r = relink_s, relink_r
+        self.track_s, self.dup_s, self.dup_r, self.site_s = track_s, dup_s, dup_r, site_s
         self.t = {}                     # (camera, line name, track) → state dict
+        self.root = {}                  # (camera, track) → the track it was relinked from (first id of the vehicle)
+        self.done = []                  # counts made: {cam, track, way, foot, t, matched}
+        self.skipped = []               # (camera, line, way, track, why) not counted: the pipeline logs them
 
     @staticmethod
     def _side(p, line) -> int:
@@ -637,7 +653,31 @@ the line and backing off is no crossing). When the confirmed side changes, the p
             return None
         st = self.t.pop(key)
         st["relinked"] = st.get("relinked", 0) + 1
+        self.root[(cam, track)] = self.root.get((cam, key[2]), key[2])
+        if len(self.root) > 5000:                     # bounded: the oldest half goes
+            for k in list(self.root)[:2500]:
+                del self.root[k]
         return st
+
+    def _same_vehicle(self, cam, track, way, foot, now):
+        """why this crossing is a vehicle counted already, or None (→ counted, remembered)"""
+        keep = max(self.track_s, self.dup_s, self.site_s)
+        self.done = [d for d in self.done if now - d["t"] <= keep]
+        root = self.root.get((cam, track), track)
+        for d in self.done:
+            if d["cam"] == cam and d["track"] == root and now - d["t"] <= self.track_s:
+                return f"same vehicle (track {root}) counted {d['way']} {now - d['t']:.0f} s ago"
+        for d in self.done:
+            if d["cam"] == cam and d["way"] == way and now - d["t"] <= self.dup_s and \
+                    (((d["foot"][0] - foot[0]) * ASPECT) ** 2 + (d["foot"][1] - foot[1]) ** 2) ** 0.5 <= self.dup_r:
+                return f"same vehicle as track {d['track']} (same spot, {now - d['t']:.1f} s ago)"
+        if self.site_s > 0:
+            for d in self.done:                       # oldest first
+                if d["cam"] != cam and d["way"] == way and not d["matched"] and now - d["t"] <= self.site_s:
+                    d["matched"] = True
+                    return f"same vehicle as {d['cam']} track {d['track']} ({way} {now - d['t']:.0f} s ago)"
+        self.done.append({"cam": cam, "track": root, "way": way, "foot": foot, "t": now, "matched": False})
+        return None
 
     def update(self, cam: str, track, foot, zone, now: float) -> list:
         """foot = (x, y) fractions of the frame → [(line name, "in" | "out"), …] completed on this observation"""
@@ -683,7 +723,12 @@ the line and backing off is no crossing). When the confirmed side changes, the p
             way = "in" if s == self._side(_pt(c["in"]), line) else "out"
             if through and way not in st["done"]:
                 st["done"].add(way)
-                out.append((name, way))
+                why = self._same_vehicle(cam, track, way, foot, now)
+                if why:
+                    self.skipped.append((cam, name, way, track, why))
+                    del self.skipped[:-200]
+                else:
+                    out.append((name, way))
             st["side"], st["conf_pt"], st["cand"], st["run"], st["new_pt"] = s, foot, 0, 0, None
         return out
 
