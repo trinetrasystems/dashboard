@@ -60,7 +60,8 @@ SPECIAL_REGIONS = {"*alert": "on the perimeter line", "*outside": "outside the p
 THROW_FAMILY = ("*thrown", "*thrower", "*landed")
 THROWN_PICTURE = re.compile(r"_thrown-object_\d{8}-\d{6}-\d{3}\.jpg$")        # the pipeline's throw picture (its name)
 FUSE_S = 60                                          # seconds: throw alerts of one camera this close are one alert
-NEW_THROW_S = 10                                     # (6 Dec 2026) …but a new THROW this long after the last alert is
+NEW_THROW_S = 10                                     # (6 Dec 2026) …but a new THROW this long after the last alert (or
+# thrown the other way), is
 # a new alert: the user's recording 20261206-114552 — a second real throw 36 s after the first was folded into it and
 # never shown. A landing still upgrades its throw within FUSE_S; a throw seen again within NEW_THROW_S adds nothing.
 SEV_RANK = {"warning": 1, "critical": 2}
@@ -528,7 +529,9 @@ class Engine:
         now_utc = datetime.utcnow()
         last = conn.execute("SELECT triggered_at, presence_start FROM alerts WHERE rule_id=? AND camera=? "
                             "ORDER BY id DESC LIMIT 1", (rule["id"], camera)).fetchone()
-        if last and rule["cooldown"] and now_utc - datetime.fromisoformat(last["triggered_at"]) < timedelta(minutes=rule["cooldown"]):
+        each_throw = rule["region"] in ("*thrown", "*thrower")   # (6 Dec 2026) every throw is its own event: _fuse decides
+        if last and rule["cooldown"] and not each_throw and \
+                now_utc - datetime.fromisoformat(last["triggered_at"]) < timedelta(minutes=rule["cooldown"]):
             return None
         where = SPECIAL_REGIONS.get(rule["region"], rule["region"])
         if rule["type"] == "count":
@@ -549,7 +552,7 @@ class Engine:
         prev = conn.execute("SELECT triggered_at, presence_start FROM alerts WHERE rule_id=? AND camera=? AND presence_start>=? "
                             "AND presence_start<=? ORDER BY id DESC LIMIT 1",
                             (rule["id"], camera, start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds"))).fetchone()
-        if prev:
+        if prev and not each_throw:                      # (6 Dec 2026) throws < gap apart are still separate throws
             if not rule.get("repeat") or now_utc - datetime.fromisoformat(prev["triggered_at"]) < timedelta(minutes=rule["repeat"]):
                 return None
         what = self._what(rule, hit)
@@ -603,7 +606,9 @@ class Engine:
                 gap = (datetime.utcnow() - datetime.fromisoformat(prev["triggered_at"])).total_seconds()
             except (TypeError, ValueError):
                 gap = 0
-            if gap >= NEW_THROW_S:                       # another throw, not the same one seen again
+            way = lambda m: "out" if " out over" in (m or "") else "in" if " in over" in (m or "") else None
+            turned = prev["kind"] == "throw" and None not in (way(msg), way(prev["message"])) and way(msg) != way(prev["message"])
+            if gap >= NEW_THROW_S or turned:             # another throw (or one the other way), not the same one again
                 return self._store(conn, rule, camera, image, hit, start, dur, msg)
         if SEV_RANK.get(rule["severity"], 0) <= SEV_RANK.get(prev["severity"], 0) and not (
                 rule["region"] == "*landed" and prev["kind"] == "throw"):
