@@ -45,7 +45,12 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
             "x_degree": 2, "dirs": ("in", "out"), "var_init": 0, "clutter_frac": 0.5, "stall_px": 0.5, "max_stalls": 0,
             "max_spots": 60, "max_tracks": 120, "min_path_px": 40, "stationary_after": 8, "crop_px": 96, "keep_frames": 16,
             "vehicle_ioa": 0.2, "vehicle_margin": 0.25, "min_cross_deg": 20.0, "min_across_px": 40,
-            "launch_back_frames": 4, "launch_min_points": 8, "deep_across_px": 120}
+            "launch_back_frames": 4, "launch_min_points": 8, "deep_across_px": 120, "parked_s": 3.0, "parked_iou": 0.7}
+# parked_s / parked_iou (6 Dec 2026, the user's throw-test recording 20261206-111851: a real throw over the closed main
+# gate was lost because half its path passed in front of the motorbike PARKED behind the gate — its box dropped the
+# spots): only MOVING vehicles drop spots (vehicle_ioa). A vehicle box that overlaps (IoU >= parked_iou) a vehicle box of
+# parked_s .. parked_s + 2 s ago is parked: a still vehicle makes no motion of its own, so nothing is hidden by it.
+# parked_s 0 = every vehicle drops spots (as before).
 # vehicle_margin (5 Dec 2026, the user, PV model live): a vehicle box is widened by this fraction of its width / height on
 # every side before the spot test — the motion at a passing vehicle's edge (a motorbike's front wheel, a tractor
 # trolley's load just outside its box) made "thrown out / in" alerts at the gate opening.
@@ -347,6 +352,7 @@ class ThrowDetector:
         self.k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         self.tracks, self.next_id, self.n = [], 1, 0
         self.recent = deque(maxlen=self.c["keep_frames"])                   # (frame_no, crop, colour) for the pictures
+        self.veh_hist = deque()                                             # (t, vehicle boxes): parked or moving
         self.stats = Counter()
         self.ms = deque(maxlen=300)
         self.debug = [] if self.c.get("debug") else None
@@ -388,6 +394,31 @@ class ThrowDetector:
             spots = sorted(spots, key=lambda s: s[2])[: self.c["max_spots"]]
         return spots
 
+    def _moving(self, t, vehicles):
+        """(6 Dec 2026) the vehicles that are not parked: a box overlapping one of parked_s .. parked_s + 2 s ago is
+        parked and hides nothing (a throw passing in front of a parked motorbike was lost)"""
+        vs, keep, ps = list(vehicles), getattr(self, "veh_hist", None), float(self.c.get("parked_s") or 0)
+        if keep is None or ps <= 0:
+            return vs
+        keep.append((t, vs))
+        while keep and t - keep[0][0] > ps + 2.0:
+            keep.popleft()
+        if not vs:
+            return vs
+        old = [b for tt, bs in keep if t - tt >= ps for b in bs]
+        moving = [v for v in vs if not any(self._iou(v, o) >= self.c["parked_iou"] for o in old)]
+        if len(moving) < len(vs):
+            self.stats["parked_vehicles"] += len(vs) - len(moving)
+        return moving
+
+    @staticmethod
+    def _iou(a, b):
+        """intersection over union of two (x, y, w, h) boxes"""
+        ix = max(0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+        iy = max(0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+        i = ix * iy
+        return i / max(1e-6, a[2] * a[3] + b[2] * b[3] - i)
+
     @staticmethod
     def _ioa(a, b):
         """intersection over a's area (a = spot box, b = person / vehicle box)"""
@@ -410,7 +441,7 @@ class ThrowDetector:
         t0 = time.perf_counter()
         self.n += 1
         self.recent.append((frame_no, crop, colour))
-        spots = self._spots(crop, persons or [], vehicles or [])
+        spots = self._spots(crop, persons or [], self._moving(t, vehicles or []))
         events = []
         if spots is not None:
             events = self._track(frame_no, t, spots)
