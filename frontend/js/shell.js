@@ -553,24 +553,22 @@ document.head.insertAdjacentHTML('beforeend', `<style>
 </style>`);
 
 function beep(critical) {
-  // (6 Dec 2026, the user: "make sound very loud as you can") full-scale square tones at 1.5–2 kHz (where the ear is most
-  // sensitive), a siren of ~3.4 s for a critical alert, 3 loud tones for a warning; the laptop's own volume sets the rest
+  // (6 Dec 2026, the user) two LONG beeps, each 2 s, 0.5 s apart, as loud as the browser plays (a full-scale square
+  // tone at 1.5 kHz, where the ear is sensitive); the laptop's own volume sets the rest. Same for every alert.
   if (ALERT_STRIP.muted) return;
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
     ALERT_STRIP.ctx = ALERT_STRIP.ctx || new AC();
     const c = ALERT_STRIP.ctx;
     if (c.state === 'suspended') c.resume();
-    const step = critical ? 0.3 : 0.4, len = critical ? 0.26 : 0.3;
-    const freqs = critical ? [1500, 2000, 1500, 2000, 1500, 2000, 1500, 2000, 1500, 2000, 1500] : [1200, 1200, 1200];
-    freqs.forEach((f, i) => {
-      const t = c.currentTime + 0.05 + i * step, o = c.createOscillator(), g = c.createGain();
-      o.type = 'square'; o.frequency.value = f;
+    [0, 2.5].forEach((at) => {
+      const t = c.currentTime + 0.05 + at, o = c.createOscillator(), g = c.createGain();
+      o.type = 'square'; o.frequency.value = 1500;
       g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.95, t + 0.01);      // full loudness (one tone at a time: no clipping)
-      g.gain.setValueAtTime(0.95, t + len - 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + len);
-      o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + len + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.95, t + 0.02);       // full loudness
+      g.gain.setValueAtTime(0.95, t + 1.97);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.0);      // 2 s long
+      o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + 2.02);
     });
   } catch (_) { /* no audio here */ }
 }
