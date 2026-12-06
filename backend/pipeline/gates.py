@@ -94,6 +94,7 @@ class Gate:
         self.refs = {"closed": [], "open": []}
         self.load()
         self.open, self.votes, self.last_open, self.unsure_since = False, 0, -1e9, None
+        self.unconfirmed = False           # (6 Dec 2026, alert #105) closed only by the "unsure" fallback, not seen closed
         self.s_open = self.s_closed = None
         self.learned = {"closed": 0.0, "open": 0.0}
         self.why = "starting"
@@ -136,6 +137,8 @@ class Gate:
         sure_open = so is not None and so >= MATCH and so - (sc if sc is not None else -1) >= MARGIN
         sure_closed = sc is not None and sc >= MATCH and sc - (so if so is not None else -1) >= MARGIN
         was = self.open
+        if sure_closed:
+            self.unconfirmed = False       # seen closed again (seen open: cleared once it counts as open, below)
         if sure_open:
             self.votes += 1; self.unsure_since = None
             if not self.open and self.votes >= OPEN_VOTES:
@@ -149,8 +152,10 @@ class Gate:
                     self.unsure_since = self.unsure_since or now
                     if now - self.unsure_since >= OPEN_UNSURE_S:
                         self.open, self.why = False, "unsure for 10 s (covered / other light): counted as closed"
+                        self.unconfirmed = True
         if self.open:
             self.last_open = now
+            self.unconfirmed = False
         if not on_gate:
             self.learn(gray, now, "open" if sure_open else "closed" if sure_closed else None, so, sc)
         return (f"{self.name} {'OPEN' if self.open else 'CLOSED'} ({self.why})") if self.open != was else None
@@ -185,7 +190,8 @@ class Gate:
         return self.open or now - self.last_open < GRACE_S
 
     def state(self, now) -> dict:
-        return {"open": self.open, "silent": self.silent(now), "refs": {k: len(v) for k, v in self.refs.items()},
+        return {"open": self.open, "silent": self.silent(now), "unconfirmed": self.unconfirmed,
+                "refs": {k: len(v) for k, v in self.refs.items()},
                 "s_open": None if self.s_open is None else round(self.s_open, 2),
                 "s_closed": None if self.s_closed is None else round(self.s_closed, 2)}
 
@@ -208,7 +214,7 @@ class GateMonitor:
                 g = Gate(cam, r, self.root)
                 o = old.get(g.name)
                 if o is not None:          # the same gate redrawn: keep its state
-                    g.open, g.last_open, g.votes = o.open, o.last_open, o.votes
+                    g.open, g.last_open, g.votes, g.unconfirmed = o.open, o.last_open, o.votes, o.unconfirmed
                 gates.append(g)
             c = (sig, gates, Z.gate_segments(zone or {}))
             self.cams[cam] = c
@@ -241,6 +247,14 @@ class GateMonitor:
         """the gate whose segments include seg = (perimeter index, segment index), else None"""
         _s, _gates, segs = self._get(cam, zone)
         return next((n for n, ss in segs.items() if seg in ss), None)
+
+    def unconfirmed(self, cam, zone, name) -> bool:
+        """the gate counts as closed only because it was covered / unsure after being open (not seen closed since)"""
+        try:
+            _s, gates, _m = self._get(cam, zone)
+            return any(g.name == name and not g.open and g.unconfirmed for g in gates)
+        except Exception:
+            return False
 
     def states(self, cam, zone, now) -> dict:
         _s, gates, segs = self._get(cam, zone)

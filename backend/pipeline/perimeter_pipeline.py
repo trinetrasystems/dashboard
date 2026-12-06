@@ -81,6 +81,9 @@ NEAR_KEEP_S = 120.0                                   # how long the near-wall s
 THROWER_NEAR_FH = 0.25                                # (5 Dec 2026, the user) the thrower's box within this many frame heights
 THROWER_REACH_H = 2.0                                  # … or within 2× the person's own box height
 THROWER_BACK_F = 25                                   # (5 Dec 2026) … or the throw's arc, followed BACK up to 25 frames (1 s)
+GATE_UNSURE_MAX_S = 60.0                              # (6 Dec 2026, alert #105) a held crossing at a gate that counts as
+                                                      # closed only because it was COVERED (unsure after open) waits until
+                                                      # the gate is seen again, at most this long, then it is written
 GATE_HOLD_S = 10.0                                    # (5 Dec 2026, the user) a person crossing the line on a CLOSED gate's
                                                       # segment: the alert waits this long — the gate check needs ~6 s to
                                                       # call an opening gate OPEN; opened meanwhile → a walk-through, dropped
@@ -221,6 +224,7 @@ class App:
         os.makedirs(SNAPS, exist_ok=True); os.makedirs(self.incoming, exist_ok=True)
         self.crossing = Z.LineCrossing()
         self.gates = G.GateMonitor(self.cfg.get("gates_dir") or f"{DATA}/ds/gates")   # gate open / closed (5 Dec 2026)
+        self.unsure_logged = set()                         # held items already logged as waiting for a covered gate
         self.climb_held = {}                               # (camera, track) → monotonic time a climber on a gate was held
         self.cross_held = []                               # (camera, t, object, gate, segment, jpg, wall, objs): GATE_HOLD_S
         self.gate_off, self.gate_state = {}, {}            # camera → {(perimeter, segment): gate} silenced / {gate: state}
@@ -473,6 +477,7 @@ class App:
         keep = []
         for k in [k for k, t0 in self.climb_held.items() if now - t0 > 300]:
             self.climb_held.pop(k, None)                       # (a track id is not reused within 5 min)
+        self.unsure_logged = {k for k in self.unsure_logged if now - k[2] < 300}
         for item in self.cross_held:
             c, t0, o, g, seg, jpg, wall, others = item
             if c != cam:
@@ -491,6 +496,16 @@ class App:
                     f"{', '.join(sorted(set(map(str, off.values()))))} is open: gate traffic, not alerted")
                 continue
             if now - t0 < GATE_HOLD_S:
+                keep.append(item)
+                continue
+            if now - t0 < GATE_UNSURE_MAX_S and self.gates.unconfirmed(cam, self.zones.get(cam) or {}, g):
+                # (6 Dec 2026, alert #105: the guard standing in the open right leaf covered it, the gate check fell
+                # back to "closed" while unsure) not seen closed: wait until the gate is seen open (dropped above) or
+                # closed (written), at most GATE_UNSURE_MAX_S — a real climber is only delayed, never lost
+                if (cam, o['track'], t0) not in self.unsure_logged:
+                    self.unsure_logged.add((cam, o['track'], t0))
+                    log(f"GATE {cam}: person (track {o['track']}) at {g!r}, which counts as closed only because it "
+                        f"was covered: held until it is seen again (max {GATE_UNSURE_MAX_S:.0f} s)")
                 keep.append(item)
                 continue
             log(f"CROSSED {cam}: person (track {o['track']}) crossed the perimeter line at the closed gate {g!r} "
