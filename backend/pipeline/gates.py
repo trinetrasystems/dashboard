@@ -37,6 +37,9 @@ OPEN_UNSURE_S = 10.0    # open, then unsure this long → closed (fail-safe)
 GRACE_S = 15.0          # silent this long after it closed
 MIN_VISIBLE = 0.5       # at least this share of the gate area not covered by a box, else unsure
 LEARN_BELOW, LEARN_EVERY_S, MAX_REFS = 0.85, 1800.0, 16
+LEAN_OPEN = 0.10        # (6 Dec 2026, F6) not sure either way, but the open pictures match this much better: "looks open"
+LEAN_CHECKS = 2         # … on this many checks in a row (measured 6 Dec: a closed main gate leans -0.19 … -0.78 on every
+                        # check of 4 recordings; open / partly open +0.07 … +0.21)
 LEARN_MARGIN = {"open": 0.30, "closed": 0.15}   # a wrong OPEN picture would silence alerts: learnt only when very sure
 
 
@@ -96,6 +99,8 @@ class Gate:
         self.open, self.votes, self.last_open, self.unsure_since = False, 0, -1e9, None
         self.unconfirmed = False           # (6 Dec 2026, alert #105) closed only by the "unsure" fallback, not seen closed
         self.s_open = self.s_closed = None
+        self.seen_closed = -1e9            # (6 Dec 2026, F6) the last check that was SURE the gate is closed
+        self.lean_n = 0                    # (F6) checks in a row leaning open by LEAN_OPEN
         self.learned = {"closed": 0.0, "open": 0.0}
         self.why = "starting"
 
@@ -134,10 +139,12 @@ class Gate:
         sc = None if covered else self.score(e, m, "closed")
         so = None if covered else self.score(e, m, "open")
         self.s_closed, self.s_open = sc, so
+        self.lean_n = self.lean_n + 1 if (so is not None and sc is not None and so - sc >= LEAN_OPEN) else 0
         sure_open = so is not None and so >= MATCH and so - (sc if sc is not None else -1) >= MARGIN
         sure_closed = sc is not None and sc >= MATCH and sc - (so if so is not None else -1) >= MARGIN
         was = self.open
         if sure_closed:
+            self.seen_closed = now
             self.unconfirmed = False       # seen closed again (seen open: cleared once it counts as open, below)
         if sure_open:
             self.votes += 1; self.unsure_since = None
@@ -255,6 +262,27 @@ class GateMonitor:
             return any(g.name == name and not g.open and g.unconfirmed for g in gates)
         except Exception:
             return False
+
+    def looks(self, cam, zone, name, since) -> str:
+        """(6 Dec 2026, F6 — alert #113: the main gate stood fully open in a light its open pictures did not cover; every
+        check was unsure, LEANING open (open 0.34 / closed 0.15), and unsure counts as closed, so a man on the road beyond
+        the opening was "climbing") how the gate looked since `since`: "closed" = seen closed for sure since then,
+        "open" = open, or LEAN_CHECKS checks in a row lean open by LEAN_OPEN, else "unsure" (covered / dark / another light)"""
+        try:
+            _s, gates, _m = self._get(cam, zone)
+            for g in gates:
+                if g.name != name:
+                    continue
+                if g.open:
+                    return "open"
+                if g.seen_closed >= since:
+                    return "closed"
+                if g.lean_n >= LEAN_CHECKS:
+                    return "open"
+                return "unsure"
+        except Exception:
+            pass
+        return "closed"                    # unknown gate / failure: as before (written after the hold)
 
     def states(self, cam, zone, now) -> dict:
         _s, gates, segs = self._get(cam, zone)

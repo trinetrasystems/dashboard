@@ -524,6 +524,22 @@ class App:
             if now - t0 < GATE_HOLD_S:
                 keep.append(item)
                 continue
+            # (6 Dec 2026, F6, alert #113) written only when the gate was SEEN closed during the hold: an unsure check
+            # that leans open is an open gate the pictures do not know yet (gate traffic); covered / dark: waits, max
+            # GATE_UNSURE_MAX_S, then written — a real climber is only delayed, never lost
+            look = self.gates.looks(cam, self.zones.get(cam) or {}, g, t0 - GATE_HOLD_S)   # seen closed just before: fine
+            if look == "open":
+                st = (self.gate_state.get(cam) or {}).get(g) or {}
+                log(f"GATE {cam}: person (track {o['track']}) at {g!r}, which was never seen closed and looks open "
+                    f"(open {st.get('s_open')} / closed {st.get('s_closed')}): gate traffic, not alerted")
+                continue
+            if look == "unsure" and now - t0 < GATE_UNSURE_MAX_S:
+                if (cam, o['track'], t0) not in self.unsure_logged:
+                    self.unsure_logged.add((cam, o['track'], t0))
+                    log(f"GATE {cam}: person (track {o['track']}) at {g!r}, not seen closed (covered / unsure): held "
+                        f"until it is seen (max {GATE_UNSURE_MAX_S:.0f} s)")
+                keep.append(item)
+                continue
             if now - t0 < GATE_UNSURE_MAX_S and self.gates.unconfirmed(cam, self.zones.get(cam) or {}, g):
                 # (6 Dec 2026, alert #105: the guard standing in the open right leaf covered it, the gate check fell
                 # back to "closed" while unsure) not seen closed: wait until the gate is seen open (dropped above) or
