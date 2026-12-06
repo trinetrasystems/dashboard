@@ -40,12 +40,15 @@ def glare_mask(bgr):
     or None when there is none"""
     import cv2
     import numpy as np
-    m = (bgr.min(axis=2) >= GLARE_LEVEL).astype(np.uint8)
-    if not m.any():
+    lo = cv2.min(cv2.min(bgr[:, :, 0], bgr[:, :, 1]), bgr[:, :, 2])          # every channel white
+    m = (lo >= GLARE_LEVEL).astype(np.uint8)
+    need = GLARE_MIN_SHARE * m.shape[0] * m.shape[1]
+    if cv2.countNonZero(m) < need:                     # not even enough white pixels for one big blob (daytime: always)
         return None
     n, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
-    big = [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= GLARE_MIN_SHARE * m.shape[0] * m.shape[1]]
-    return np.isin(lab, big) if big else None
+    keep = st[:, cv2.CC_STAT_AREA] >= need
+    keep[0] = False
+    return keep[lab] if keep.any() else None
 
 
 def near_glare(mask, x, y, r=GLARE_NEAR_PX) -> bool:
