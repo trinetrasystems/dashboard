@@ -24,7 +24,7 @@
 .hn-msg { font-size: 16px; margin-top: 2px; }
 .hn-meta { font-size: 15px; color: var(--text-muted); margin-top: 4px; }
 .hn-more { padding: 12px 20px; border-top: 1px solid var(--border); font-size: 16px; }
-.home-today { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 16px; }
+.home-today { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin-bottom: 16px; }
 .ht-item { padding: 16px 18px; text-decoration: none; color: inherit; display: block; }
 .ht-item:hover { border-color: var(--primary); }
 .ht-n { font-size: 34.5px; font-weight: 800; font-variant-numeric: tabular-nums; }

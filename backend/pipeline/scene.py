@@ -132,6 +132,101 @@ class Parked:
         return any(self._iou(it[0], box) >= self.iou and now - it[1] >= self.after_s for it in self.items.get(cam, []))
 
 
+class ParkedVehicles:
+    """(6 Dec 2026, the user) "Unattended vehicle": the SAME vehicle standing in the same place for after_s (the Alert
+    settings' time, default 10 min) on any camera → reported ONCE (the pipeline writes its picture; the alert rule
+    *parked raises "Unattended vehicle — parked since HH:MM").
+    Same vehicle = its box still overlaps the box it had when it stopped (IoU >= iou): a car driving past or creeping in
+    a queue never stays on its first box for minutes. Hidden for a while (a person or a truck in front, a missed
+    detection at night) is fine up to forget_s; longer = gone, and a vehicle there later starts a new time. It must be
+    seen in at least min_share of the looks (a detector flicker on a bush or a shadow is no parked vehicle).
+    The list is kept in a file (path) across pipeline restarts: the nightly restart neither reports the same car again
+    nor starts its time again. update() every 2 s with the camera's vehicle boxes (no-detection regions left out);
+    times are wall-clock seconds (time.time())."""
+
+    def __init__(self, path=None, after_s: float = 600, iou: float = 0.5, forget_s: float = 180,
+                 min_share: float = 0.3, keep_s: float = 900, log=print):
+        self.path, self.after_s, self.iou, self.forget_s = path, after_s, iou, forget_s
+        self.min_share, self.keep_s, self.log = min_share, keep_s, log
+        self.items = {}                                # camera → [{id, box, label, conf, first, last, hits, looks, reported}]
+        self.n, self.saved_at = 0, 0.0
+        self.load()
+
+    _iou = staticmethod(Parked._iou)
+
+    def load(self, now=None):
+        """the list from before a restart: vehicles seen in the last keep_s keep their time (and whether they were
+        reported); each gets forget_s from now to be seen again"""
+        if not self.path:
+            return
+        now = time.time() if now is None else now
+        try:
+            d = json.load(open(self.path))
+            for cam, its in (d.get("items") or {}).items():
+                keep = [dict(it, box=tuple(it["box"]), last=now) for it in its
+                        if isinstance(it, dict) and now - float(it.get("last", 0)) <= self.keep_s]
+                if keep:
+                    self.items[cam] = keep
+            self.n = int(d.get("n") or 0)
+            if self.items:
+                self.log(f"PARKED: {sum(len(v) for v in self.items.values())} standing vehicle(s) from before the restart kept")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+
+    def save(self, now=None, force=False):
+        if not self.path:
+            return
+        now = time.time() if now is None else now
+        if not force and now - self.saved_at < 60:
+            return
+        self.saved_at = now
+        try:
+            tmp = self.path + ".part"
+            with open(tmp, "w") as f:
+                json.dump({"saved": now, "n": self.n, "items": {c: [dict(it, box=list(it["box"])) for it in its]
+                                                                for c, its in self.items.items() if its}}, f)
+            os.replace(tmp, self.path)
+        except OSError as e:
+            self.log(f"PARKED: list not saved: {e!r}")
+
+    def update(self, cam, dets, now=None) -> list:
+        """dets = [(box (l, t, w, h) px, label, conf)] of one look at this camera → the vehicles due now (each once)"""
+        now = time.time() if now is None else now
+        its = self.items.setdefault(cam, [])
+        pairs = sorted(((self._iou(it["box"], d[0]), i, j) for i, it in enumerate(its) for j, d in enumerate(dets)),
+                       reverse=True)
+        took_i, took_j = set(), set()
+        for v, i, j in pairs:                          # best overlaps first, one detection per vehicle
+            if v < self.iou:
+                break
+            if i in took_i or j in took_j:
+                continue
+            took_i.add(i); took_j.add(j)
+            it, d = its[i], dets[j]
+            it["last"], it["hits"], it["label"], it["conf"] = now, it["hits"] + 1, d[1], round(float(d[2]), 3)
+            it["seen"] = [round(float(x), 1) for x in d[0]]
+        for it in its:
+            it["looks"] += 1
+        for j, d in enumerate(dets):
+            if j not in took_j:
+                self.n += 1
+                its.append({"id": self.n, "box": tuple(round(float(x), 1) for x in d[0]), "seen": [round(float(x), 1) for x in d[0]],
+                            "label": d[1], "conf": round(float(d[2]), 3), "first": now, "last": now, "hits": 1,
+                            "looks": 1, "reported": False})
+        its[:] = [it for it in its if now - it["last"] <= self.forget_s][-200:]
+        due = []
+        for it in its:
+            if not it["reported"] and it["last"] == now and now - it["first"] >= self.after_s \
+                    and it["hits"] >= self.min_share * it["looks"]:
+                it["reported"] = True
+                due.append(it)
+        if due:
+            self.save(now, force=True)
+        else:
+            self.save(now)
+        return due
+
+
 class Sampler:
     def __init__(self, path: str, owner: int = 1000, retry_s: float = 5.0, log=print):
         self.path, self.owner, self.retry_s, self.log = path, owner, retry_s, log
@@ -267,7 +362,23 @@ if __name__ == "__main__":                            # python3 scene.py: self-t
     assert not pk2.parked("c", (100 + 8 * 124, 550, 80, 60), 124.0)
     pk.update("c", [], 200.0)                                                           # gone for > 30 s: forgotten
     assert not pk.parked("c", bike, 200.0)
+    # Unattended vehicle (6 Dec 2026): a parked car (jitter, hidden 60 s) → once at 10 min; a creeping one never;
+    # the time survives a restart (file); after the report a restart does not report it again
     tmp = tempfile.mkdtemp()
+    car, pf, now0 = (800, 600, 300, 180), os.path.join(tmp, "pv.json"), time.time() - 400
+    pv, got = ParkedVehicles(pf, log=lambda *a: None), []
+    for k in range(180):
+        got += pv.update("c", [] if 100 <= k < 130 else [((car[0] + k % 3, car[1], car[2], car[3]), "vehicle", 0.8)], now0 + 2 * k)
+    pv.save(now0 + 360, force=True)
+    pv = ParkedVehicles(pf, log=lambda *a: None)
+    for k in range(201, 400):
+        got += [(now0 + 2 * k) - it["first"] for it in pv.update("c", [(car, "vehicle", 0.8)], now0 + 2 * k)]
+    assert len(got) == 1 and 600 <= got[0] <= 604, got
+    pv.save(force=True)
+    assert not sum((ParkedVehicles(pf, log=lambda *a: None).update("c", [(car, "vehicle", 0.8)], time.time() + 2 * k)
+                    for k in range(5)), [])
+    pv = ParkedVehicles(None)
+    assert not sum((pv.update("c", [((800 + 3 * k, 600, 300, 180), "vehicle", 0.8)], 2.0 * k) for k in range(450)), [])
     cap = os.path.join(tmp, "20261127-100000")
     os.makedirs(cap)
     sf = os.path.join(tmp, "sampling.json")

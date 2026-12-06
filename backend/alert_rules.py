@@ -56,7 +56,8 @@ NO_FALSE_ALARM_KINDS = ("offline",)                 # a camera without video is 
 SPECIAL_REGIONS = {"*alert": "on the perimeter line", "*outside": "outside the perimeter line", "*any": "any region or outside",
                    "*near": "any near-wall zone", "*crossed": "crossed the perimeter line",
                    "*thrown": "thrown over the wall", "*thrower": "thrown over the wall, person near",
-                   "*landed": "thrown over the wall and landed", "*unattended": "object left (unattended)"}
+                   "*landed": "thrown over the wall and landed", "*unattended": "object left (unattended)",
+                   "*parked": "vehicle parked (unattended)"}
 THROW_FAMILY = ("*thrown", "*thrower", "*landed")
 THROWN_PICTURE = re.compile(r"_thrown-object_\d{8}-\d{6}-\d{3}\.jpg$")        # the pipeline's throw picture (its name)
 FUSE_S = 60                                          # seconds: throw alerts of one camera this close are one alert
@@ -128,6 +129,8 @@ LANDING_RULES = [
 # (*unattended; the time goes to the landing worker: ds/landing/alert_times.json) — people around it or not.
 # Loitering = a person in a near-wall region for the set time. Climbing = a person on the perimeter line — since 5 Dec
 # 2026 the pipeline marks it only when the line runs through the person's legs / hips for 2 s (zones.ClimbHold), then at once.
+PARKED_RULE = {"name": "Unattended vehicle", "type": "dwell", "region": "*parked", "target": "any", "minutes": 10,
+               "severity": "critical"}
 DEFAULT_RULES = [
     {"name": "Person threw something over the wall", "type": "presence", "region": "*thrower", "target": "any",
      "severity": "critical", "cooldown": 1},
@@ -140,16 +143,21 @@ DEFAULT_RULES = [
      "severity": "critical"},
     {"name": "Person loitering near the wall", "type": "dwell", "region": "*near", "target": "person", "minutes": 5,
      "severity": "critical"},
+    PARKED_RULE,
     {"name": "Person climbing over the wall", "type": "presence", "region": "*alert", "target": "person",
      "severity": "critical", "cooldown": 1},
     {"name": "Camera offline", "type": "offline", "minutes": 5, "severity": "warning", "sound": False},
 ]
+# (6 Dec 2026, the user) Unattended vehicle: the SAME vehicle standing in the same place for `minutes` on any camera (the
+# pipeline times it — scene.ParkedVehicles, the time from ds/landing/alert_times.json — and sends one picture with the
+# object marked "parked"); one alert per vehicle, "parked since HH:MM". Added once to an existing install (alert_rules_v4).
 # the simple Alert settings page: which built-in alert a rule is (None = a custom rule, Trinetra team)
 def rule_key(r) -> Optional[str]:
     reg, typ, tgt = r.get("region"), r.get("type"), r.get("target")
     if typ == "offline":
         return "offline"
-    return {"*thrower": "throw", "*landed": "landed", "*unattended": "unattended", "*thrown": "throw_alone"}.get(reg) or (
+    return {"*thrower": "throw", "*landed": "landed", "*unattended": "unattended", "*thrown": "throw_alone",
+            "*parked": "parked"}.get(reg) or (
         "climb" if reg == "*alert" and typ == "presence" else
         "loiter" if reg in ("*near", "*outside") and typ == "dwell" and tgt == "person" else
         "unattended_near" if reg == "*near" and typ == "dwell" and tgt == "object" else
@@ -219,6 +227,7 @@ def migrate(conn):
         conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_landing_seeded (x)")
         conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_v2 (x)")
         conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_v3 (x)")
+        conn.execute("CREATE TABLE IF NOT EXISTS alert_rules_v4 (x)")
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='alert_rules_throw_seeded'").fetchone():
         conn.execute("CREATE TABLE alert_rules_throw_seeded (x)")   # (the throw-alone rule is not used any more)
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='alert_rules_landing_seeded'").fetchone():
@@ -264,6 +273,13 @@ def migrate(conn):
                          [json.dumps(v) if isinstance(v, list) else v for v in c.values()])
             print("[migrate] alert rule added: Unattended object (near the wall)")
         conn.execute("CREATE TABLE alert_rules_v3 (x)")
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='alert_rules_v4'").fetchone():
+        if not conn.execute("SELECT 1 FROM alert_rules WHERE region='*parked' LIMIT 1").fetchone():
+            c = check({**PARKED_RULE, "enabled": True})
+            conn.execute(f"INSERT INTO alert_rules({', '.join(_q(k) for k in c)}) VALUES({', '.join('?' * len(c))})",
+                         [json.dumps(v) if isinstance(v, list) else v for v in c.values()])
+            print("[migrate] alert rule added: Unattended vehicle (10 min)")
+        conn.execute("CREATE TABLE alert_rules_v4 (x)")
 
 
 def _q(k):
@@ -385,6 +401,8 @@ def matches(rule: dict, obj: dict, whitelist: set) -> bool:
         return bool(obj.get("landed"))
     if reg == "*unattended":
         return bool(obj.get("unattended"))
+    if reg == "*parked":
+        return bool(obj.get("parked"))
     return reg.lower() in [n.lower() for n in obj.get("regions") or []]
 
 
@@ -423,7 +441,9 @@ class Engine:
                   "regions": [str(n)[:40] for n in (o.get("regions") or [])][:20], "alert": bool(o.get("alert")),
                   "outside": bool(o.get("outside")), "near": bool(o.get("near")), "crossed": bool(o.get("crossed")),
                   "thrown": bool(o.get("thrown")), "thrower": bool(o.get("thrower")), "landed": bool(o.get("landed")),
-                  "unattended": bool(o.get("unattended")),
+                  "unattended": bool(o.get("unattended")), "parked": bool(o.get("parked")),
+                  "since": str(o["since"])[:19] if isinstance(o.get("since"), str) else None,
+                  "where": o.get("where") if o.get("where") in ("near", "outside") else None,
                   "throw_dir": o.get("throw_dir") if o.get("throw_dir") in ("in", "out") else None,
                   "age_s": round(float(o["age_s"])) if isinstance(o.get("age_s"), (int, float)) else None,
                   "track": o.get("track") if isinstance(o.get("track"), int) else None}
@@ -539,6 +559,8 @@ class Engine:
                 return None
             noun = "people" if {o["kind"] for o in hit} == {"person"} else "objects"
             return self._store(conn, rule, camera, image, hit, None, 0, f"{len(hit)} {noun} in {where} (limit {rule['count']})")
+        if rule["region"] == "*parked":              # the pipeline timed it: one picture per standing vehicle
+            return self._parked(conn, rule, camera, image, hit, ts_local)
         start, end = self._presence(conn, rule, camera, ts_local, wl)
         dur = (end - start).total_seconds()
         if rule["type"] == "dwell" and rule.get("target") == "person":
@@ -573,6 +595,28 @@ class Engine:
         if rule["region"] in THROW_FAMILY or (rule["region"] == "*unattended" and self._throw_alert(conn, camera)):
             return self._fuse(conn, rule, camera, image, hit, start, int(dur), msg)   # one throw = one alert
         return self._store(conn, rule, camera, image, hit, start, int(dur), msg)
+
+    def _parked(self, conn, rule, camera, image, hit, ts_local) -> Optional[dict]:
+        """Unattended vehicle: the vehicle standing longest in this picture; not again for the same vehicle (its "since"
+        within a minute of an earlier alert's, e.g. a picture sent twice)"""
+        o = max(hit, key=lambda x: x.get("age_s") or 0)
+        age = float(o.get("age_s") or 0)
+        if age < rule["minutes"] * 60 - 5:          # the time was just made longer: the pipeline will send it again later
+            return None
+        try:
+            since = datetime.fromisoformat(o["since"]) if o.get("since") else ts_local - timedelta(seconds=age)
+        except ValueError:
+            since = ts_local - timedelta(seconds=age)
+        if conn.execute("SELECT 1 FROM alerts WHERE rule_id=? AND camera=? AND presence_start>=? AND presence_start<=? LIMIT 1",
+                        (rule["id"], camera, (since - timedelta(seconds=60)).isoformat(timespec="seconds"),
+                         (since + timedelta(seconds=60)).isoformat(timespec="seconds"))).fetchone():
+            return None
+        lab = (o.get("label") or "vehicle").strip()
+        noun = "Vehicle" if lab.lower() in ("vehicle", "object", "") else lab[:1].upper() + lab[1:]
+        at = {"near": " near the wall", "outside": " outside the wall"}.get(o.get("where"), "")
+        mins = int(age // 60)
+        msg = f"{noun} parked{at} since {since.strftime('%H:%M')} ({mins} min) — unattended"
+        return self._store(conn, rule, camera, image, [o], since, int(age), msg)
 
     @staticmethod
     def _throw_msg(rule, hit) -> str:
@@ -632,7 +676,7 @@ class Engine:
         labels = sorted({o["label"] for o in hit if o["label"]})
         regions = sorted({n for o in hit for n in o["regions"]}) or ([SPECIAL_REGIONS[rule["region"]]] if rule["region"] in SPECIAL_REGIONS else [rule["region"]])
         kind = "throw" if rule["region"] in ("*thrown", "*thrower") else "landing" if rule["region"] == "*landed" else \
-            "unattended" if rule["region"] == "*unattended" else \
+            "unattended" if rule["region"] == "*unattended" else "parked" if rule["region"] == "*parked" else \
             "breach" if rule["severity"] == "critical" and rule["type"] == "presence" else rule["type"]
         cur = conn.execute(
             "INSERT INTO alerts(session_id, badge, triggered_at, duration_seconds, kind, camera, zone, image, rule_id, "

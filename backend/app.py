@@ -116,15 +116,17 @@ def sync_alert_times(conn=None):
     try:
         r = conn.execute("SELECT minutes FROM alert_rules WHERE region='*near' AND type='dwell' AND target='object' "
                          "ORDER BY id LIMIT 1").fetchone()
+        pv = conn.execute("SELECT minutes FROM alert_rules WHERE region='*parked' ORDER BY id LIMIT 1").fetchone()
     finally:
         if own:
             conn.close()
     secs = round(float(r[0]) * 60) if r and r[0] else 60
+    parked = round(float(pv[0]) * 60) if pv and pv[0] else 600     # (6 Dec 2026) Unattended vehicle → the pipeline
     try:
         d = ds_control.DS / "landing"
         d.mkdir(parents=True, exist_ok=True)
         tmp = d / ".alert_times.json.part"
-        tmp.write_text(json.dumps({"unattended_s": secs}))
+        tmp.write_text(json.dumps({"unattended_s": secs, "parked_vehicle_s": parked}))
         os.replace(tmp, d / "alert_times.json")
     except OSError as e:
         print(f"[alert times] not written: {e!r}")
@@ -2355,7 +2357,7 @@ def api_alerts_live():
     return {"open": n[0] or 0, "critical": n[0] or 0, "minor": n[1] or 0, "latest": [_alert_out(r, archive) for r in rows]}
 
 
-MAIN_KEYS = ("throw", "unattended", "loiter", "climb")
+MAIN_KEYS = ("throw", "unattended", "parked", "loiter", "climb")
 
 
 @app.get("/api/home")

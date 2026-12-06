@@ -152,6 +152,8 @@ const MAIN = [
     help: 'An object thrown over the wall (in or out) while a person was in the outside or inside region along the wall in the minute before. If it lands on the watched ground, the same alert says where.' },
   { key: 'unattended', also: ['unattended_near'], time: 'unattended_near', title: 'Unattended object',
     help: 'An object stays in the outside region along the wall or on the watched ground for longer than the time you set — whether people are around it or not.' },
+  { key: 'parked', time: 'parked', title: 'Unattended vehicle',
+    help: 'The same vehicle stays parked in one place, on any camera, for longer than the time you set. The alert says since when it is parked.' },
   { key: 'loiter', time: 'loiter', title: 'Person loitering near the wall',
     help: 'A person stays in the outside region along the wall for longer than the time you set.' },
   { key: 'climb', title: 'Person climbing over the wall',

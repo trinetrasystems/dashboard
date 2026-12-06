@@ -57,7 +57,7 @@ import pyds
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zones as Z
 from savepolicy import SavePolicy
-from scene import ModeDetector, Parked, Sampler, busy, glare_mask, near_glare, saturation
+from scene import ModeDetector, Parked, ParkedVehicles, Sampler, busy, glare_mask, near_glare, saturation
 from throw import ThrowDetector, strong_throw
 from bank import landing_layout
 import gates as G
@@ -99,6 +99,8 @@ ZONE_COL = {"alert": (40, 40, 220), "watch": (220, 140, 40), "near": (247, 85, 1
             "band": (21, 204, 250), "landing": (22, 204, 132), "gate": (255, 255, 255)}                  # BGR, as the zone editor
 COLORS = {Z.BREACH: (64, 64, 255), Z.OUTSIDE_PERSON: (0, 170, 255), Z.OUTSIDE_OBJECT: (0, 200, 255),
           Z.ZONE_PERSON: (230, 150, 40), Z.ZONE_OBJECT: (230, 170, 80)}   # BGR
+PARKED_CLASS = "parked-vehicle"                   # (6 Dec 2026) Unattended vehicle pictures: <camera>_parked-vehicle_<time>.jpg
+COLORS[PARKED_CLASS] = (0, 140, 255)
 PLAIN = {Z.BREACH: "Breach", Z.OUTSIDE_PERSON: "Person outside", Z.OUTSIDE_OBJECT: "Object outside",   # alert pictures'
          Z.ZONE_PERSON: "Person in alert area", Z.ZONE_OBJECT: "Object in alert area"}                 # box words
 _LOG_LOCK = threading.Lock()
@@ -200,6 +202,11 @@ class App:
                                owner=int(os.environ.get("CAPTURES_UID", "1000")), log=log)
         self.sampler.reload()
         self.parked = Parked()                            # parked bikes / cars: normal scene for the sampler
+        # (6 Dec 2026, the user) Unattended vehicle: the same vehicle standing still for the Alert settings' time (default
+        # 10 min) on any camera → one picture; kept across restarts (ds/parked_vehicles.json)
+        self.vparked = ParkedVehicles(self.cfg.get("parked_vehicles_file") or f"{DATA}/ds/parked_vehicles.json", log=log)
+        self.vparked_times = (self.cfg.get("landing_dir") or f"{DATA}/ds/landing") + "/alert_times.json"
+        self.vparked_mtime, self.vparked_check = None, 0.0
         n = len(self.srcs)
         self.loop_files = bool(self.cfg.get("loop_files", True))
         self.drop = int(self.cfg.get("frame_skip", 2))
@@ -1075,6 +1082,10 @@ class App:
                 self.gate_step(cam, zone, clean, boxes, now)
             elif cam in self.gate_off:                          # its gate regions removed
                 self.gate_off.pop(cam, None); self.gate_state.pop(cam, None)
+            try:
+                self.check_parked(cam, zone, clean, boxes, wall)
+            except Exception as e:
+                log(f"PARKED {cam}: {e!r}")
         if snap:
             img = self.frame_image(full, zone, boxes, self.gate_state.get(cam))   # the live view: zones + every box
             self.last_snap[cam] = now
@@ -1138,6 +1149,73 @@ class App:
             except OSError as e:
                 log("count picture not written:", repr(e))
 
+    def parked_time(self):
+        """the Alert settings' "Unattended vehicle" time (the dashboard writes it: ds/landing/alert_times.json,
+        parked_vehicle_s), looked at every 10 s"""
+        t = time.monotonic()
+        if t - self.vparked_check < 10:
+            return
+        self.vparked_check = t
+        try:
+            m = os.stat(self.vparked_times).st_mtime
+            if m == self.vparked_mtime:
+                return
+            self.vparked_mtime = m
+            v = float(json.load(open(self.vparked_times)).get("parked_vehicle_s"))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return
+        if 10 <= v <= 86400 and v != self.vparked.after_s:
+            log(f"PARKED: unattended vehicle after {v:.0f} s (Alert settings)")
+            self.vparked.after_s = v
+
+    def check_parked(self, cam, zone, clean, boxes, wall: datetime):
+        """every 2 s: this camera's vehicles (not in a no-detection region) → ParkedVehicles; a vehicle standing still
+        for the set time → one picture <camera>_parked-vehicle_<time>.jpg, its object marked "parked" (age_s, since)"""
+        self.parked_time()
+        dets = [(b, lab, conf) for b, _c, lab, conf in boxes if Z.is_vehicle(lab)
+                and not Z.ignored(((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone)]
+        for it in self.vparked.update(cam, dets, wall.timestamp()):
+            try:
+                self.write_parked(cam, zone, clean, it, wall)
+            except Exception as e:                     # not written: tried again at the next look
+                it["reported"] = False
+                log(f"PARKED {cam}: picture not written: {e!r}")
+
+    def write_parked(self, cam, zone, clean, it, wall: datetime):
+        b = it.get("seen") or it["box"]
+        foot = ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H)
+        since = datetime.fromtimestamp(it["first"])
+        age = max(0, int(wall.timestamp() - it["first"]))
+        names = [r["name"] for r in Z.regions(zone) if r["kind"] not in ("ignore",) and Z.in_polygon(foot, r["points"])]
+        near, out = Z.near_wall(foot, zone), bool(Z.perimeters(zone)) and Z.is_outside(foot, zone)
+        # near / outside go in "where" only: the flags stay off, so no other rule (unattended object near the wall,
+        # custom "outside" rules) counts this one picture as one of its observations
+        o = {"label": it.get("label") or "vehicle", "kind": "object", "regions": [], "alert": False, "outside": False,
+             "near": False, "crossed": False, "parked": True, "where": "near" if near else "outside" if out else None,
+             "parked_regions": names, "age_s": age, "since": since.isoformat(timespec="seconds"),
+             "track": it["id"], "conf": it.get("conf"),
+             "box": [round(b[0] / MUX_W, 4), round(b[1] / MUX_H, 4), round(b[2] / MUX_W, 4), round(b[3] / MUX_H, 4)],
+             "cls": PARKED_CLASS}
+        ts = f"{wall.strftime('%Y%m%d-%H%M%S')}-{wall.microsecond // 1000:03d}"
+        name = f"{cam}_{PARKED_CLASS}_{ts}.jpg"
+        meta = json.dumps({"v": 1, "frame": f"{cam}|{wall.isoformat(timespec='milliseconds')}|parked{it['id']}", "camera": cam,
+                           "ts": wall.isoformat(timespec="milliseconds"), "mode": self.modes[cam].mode,
+                           "objects": [{k: v for k, v in o.items() if k != "cls"}]})
+        ok, enc = cv2.imencode(".jpg", self.alert_picture(clean, [o], wall), [cv2.IMWRITE_JPEG_QUALITY, 88])
+        if not ok:
+            raise OSError("picture not encoded")
+        side = os.path.join(self.incoming, name[:-4] + ".json")
+        with open(side + ".part", "w") as f:
+            f.write(meta)
+        os.replace(side + ".part", side)
+        tmp = os.path.join(self.incoming, f".{name}.part")
+        with open(tmp, "wb") as f:
+            f.write(enc.tobytes())
+        os.replace(tmp, os.path.join(self.incoming, name))
+        self.counts[(cam, PARKED_CLASS)] += 1
+        log(f"PARKED {cam}: {o['label']} (#{it['id']}) standing still since {since.strftime('%H:%M:%S')} ({age // 60} min "
+            f"{age % 60} s, seen in {it['hits']}/{it['looks']} looks) at {[round(x) for x in b]} → {name}")
+
     def write_images(self, cam, objs, classes, jpg: bytes, wall: datetime):
         """one image per class (+ the frame description, written FIRST: the image triggers the dashboard's ingest);
         the time in the name to the millisecond — images of the same second never collide"""
@@ -1183,6 +1261,8 @@ class App:
             cv2.rectangle(img, p1, p2, (0, 0, 0), 5, cv2.LINE_AA)
             cv2.rectangle(img, p1, p2, col, 3, cv2.LINE_AA)
             txt = PLAIN.get(c, o.get("label") or "")
+            if o.get("parked") and o.get("since"):
+                txt = f"Parked since {o['since'][11:16]}"
             if o.get("crossed"):
                 txt = "Crossed the wall"
             elif c == Z.BREACH and Z.CROSSED_REGION in (o.get("regions") or []):
@@ -1270,6 +1350,8 @@ class App:
         """clean stop: EOS straight into every mux input, then shut down (as Workplace Analytics)"""
         if self.stopping: return
         self.stopping, self.exit_reason = True, reason
+        try: self.vparked.save(force=True)              # standing vehicles' times survive the restart
+        except Exception: pass
         self.quit_at = self.quit_at or time.monotonic()
         pads = [p for p in self.mux_pads if p is not None] + [h[1] for h in self.held if h]
         if not pads: self.loop.quit(); return
