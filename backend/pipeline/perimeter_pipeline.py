@@ -57,7 +57,7 @@ import pyds
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zones as Z
 from savepolicy import SavePolicy
-from scene import ModeDetector, Parked, Sampler, busy, saturation
+from scene import ModeDetector, Parked, Sampler, busy, glare_mask, near_glare, saturation
 from throw import ThrowDetector, strong_throw
 from bank import landing_layout
 import gates as G
@@ -224,6 +224,8 @@ class App:
         os.makedirs(SNAPS, exist_ok=True); os.makedirs(self.incoming, exist_ok=True)
         self.crossing = Z.LineCrossing()
         self.gates = G.GateMonitor(self.cfg.get("gates_dir") or f"{DATA}/ds/gates")   # gate open / closed (5 Dec 2026)
+        self.glare = {}                                    # camera → (big glare blobs of the last snapshot, time) (6 Dec)
+        self.glare_logged = {}                             # (camera, track) → time a climber in glare was last logged
         self.unsure_logged = set()                         # held items already logged as waiting for a covered gate
         self.climb_held = {}                               # (camera, track) → monotonic time a climber on a gate was held
         self.cross_held = []                               # (camera, t, object, gate, segment, jpg, wall, objs): GATE_HOLD_S
@@ -446,6 +448,30 @@ class App:
         if g:
             log(f"GATE {cam}: {what} at the open gate {g!r}: not alerted")
         return bool(g)
+
+    def in_glare(self, cam, b, tid) -> bool:
+        """(6 Dec 2026, the user: alerts #103 / #104 — workers behind the road-side wall in the wall floodlight's glare were
+        "climbing": the glare hides the wall top, the box seems to hang over it) a climber whose feet are next to a BIG
+        blown-out blob (a light shining into the camera, scene.glare_mask) is not called climbing: the camera cannot see
+        whether his legs are over the wall. A lit white pillar / gate / lamp is far smaller: never glare. The last
+        snapshot's mask (every 2 s; ignored when older than 10 s). Logged once a minute per person."""
+        try:
+            g = self.glare.get(cam)
+            if not g or g[0] is None or time.monotonic() - g[1] > 10.0:
+                return False
+            x, y = (b[0] + b[2] / 2) * OUT_W / MUX_W, (b[1] + b[3]) * OUT_H / MUX_H
+            if not near_glare(g[0], x, y):
+                return False
+            k, now = (cam, tid), time.monotonic()
+            if now - self.glare_logged.get(k, -1e9) > 60:
+                self.glare_logged[k] = now
+                if len(self.glare_logged) > 500:
+                    self.glare_logged = {kk: t for kk, t in self.glare_logged.items() if now - t < 300}
+                log(f"GLARE {cam}: person (track {tid}) on the line next to a light shining into the camera: "
+                    f"wall not visible, not called climbing")
+            return True
+        except Exception:
+            return False
 
     def gate_hold(self, cam, zone, p):
         """p = where a person went over the line (fractions): on a gate's segment (that gate closed now: an open one was
@@ -929,6 +955,8 @@ class App:
                                          and not Z.on_vehicle(b, veh),
                                          ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), time.monotonic()) \
                 if Z.target_of(lab) == "person" else None
+            if climbing and self.in_glare(cam, b, tid):
+                climbing = False                               # (6 Dec 2026) the wall under him is blown out: not seen
             d = Z.describe(lab, b, zone, MUX_W, MUX_H, climbing=climbing)
             if climbing and d and d.get("alert") and tid is not None:
                 # (5 Dec 2026, the user: alerts #82 / #94 — a person at a gate that was being opened was "climbing" 2 s
@@ -1023,6 +1051,10 @@ class App:
         if not (due or hold or snap): return
         clean = cv2.resize(full, (OUT_W, OUT_H), interpolation=cv2.INTER_AREA)           # no drawings on it
         if snap:
+            try:                                               # (6 Dec 2026) a light shining into the camera: climb check
+                self.glare[cam] = (glare_mask(clean), now)
+            except Exception:
+                self.glare.pop(cam, None)
             if self.gates.has(cam, zone):
                 self.gate_step(cam, zone, clean, boxes, now)
             elif cam in self.gate_off:                          # its gate regions removed

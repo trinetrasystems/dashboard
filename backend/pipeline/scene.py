@@ -27,6 +27,36 @@ def saturation(bgr_small) -> float:
     return float(cv2.cvtColor(bgr_small, cv2.COLOR_BGR2HSV)[:, :, 1].mean())
 
 
+GLARE_LEVEL = 250          # (6 Dec 2026, the user: alerts #103 / #104) a pixel this white in every channel = blown out
+GLARE_MIN_SHARE = 0.015    # a blown-out blob this big (share of the picture) = a light shining INTO the camera (the road-
+                           # side wall floodlight: 2.6-2.9 %); the gate camera's lit white pillar is at most 0.53 %, its
+                           # lamps 0.1 %, the white gate panels never blown out -> never glare
+GLARE_NEAR_PX = 20         # a person's feet this close (960x540 pixels) to such a blob: the wall under him is not visible
+                           # (#103 / #104: 13-17 px)
+
+
+def glare_mask(bgr):
+    """bgr picture (the 960x540 snapshot) -> bool mask of the BIG blown-out blobs only (a light shining into the camera),
+    or None when there is none"""
+    import cv2
+    import numpy as np
+    m = (bgr.min(axis=2) >= GLARE_LEVEL).astype(np.uint8)
+    if not m.any():
+        return None
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    big = [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] >= GLARE_MIN_SHARE * m.shape[0] * m.shape[1]]
+    return np.isin(lab, big) if big else None
+
+
+def near_glare(mask, x, y, r=GLARE_NEAR_PX) -> bool:
+    """(x, y) in the mask's pixels within r of a big glare blob"""
+    if mask is None:
+        return False
+    h, w = mask.shape[:2]
+    x, y = int(round(x)), int(round(y))
+    return bool(mask[max(0, y - r):min(h, y + r + 1), max(0, x - r):min(w, x + r + 1)].any())
+
+
 class ModeDetector:
     def __init__(self, night_max: float = 12, hysteresis_s: float = 30):
         self.night_max, self.hyst = float(night_max), float(hysteresis_s)
