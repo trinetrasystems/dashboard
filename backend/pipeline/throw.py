@@ -47,7 +47,9 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
             "vehicle_ioa": 0.2, "vehicle_margin": 0.25, "min_cross_deg": 20.0, "min_across_px": 40,
             "launch_back_frames": 4, "launch_min_points": 8, "deep_across_px": 120, "parked_s": 3.0, "parked_iou": 0.7,
             "short_points": 4, "short_max_step_ratio": 1.6,
-            "one_side_deep_px": 120, "one_side_min_points": 3, "one_side_min_speed": 25.0}
+            "one_side_deep_px": 120, "one_side_min_points": 3, "one_side_min_speed": 25.0,
+            "clutter_keep_big": 10, "clutter_big_area": 60, "clutter_ok_area": 60, "clutter_ok_speed": 30.0,
+            "clutter_ok_points": 5, "clutter_ok_rms": 3.5, "clutter_big_cams": ["gate-camera"]}
 # one_side_* (6 Dec 2026, the user's recording 20261206-114552: a real throw IN over the main gate was seen on one side
 # of the line only once — no contrast against the sunny road — and dropped as "on_the_line"): a track seen ONCE on one
 # side still crossed when, on the other side, it has one_side_min_points points reaching one_side_deep_px from the
@@ -89,6 +91,15 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
 # throws 93/96 as before. var_init: MOG2's starting variance per pixel (0 = OpenCV's 15); 40 was tried and is OFF: it
 # lost the user's clip 1. Left: 2 slow birds (9 px/frame) in 1 of the 6 test videos (1 with "in" only) — a Warning,
 # never Critical (no landing).
+# F10 (6 Dec 2026, road-side recording 20261206-142941, the user's throw at 14:30:05 never tracked live): the tree
+# leaves in the wind gave > max_spots spots a frame, so only the 60 SMALLEST were kept and the big packet (~100 px) was
+# dropped; and a track built mostly in such frames is rejected as "clutter". Now a cluttered frame also keeps its
+# clutter_keep_big largest spots of >= clutter_big_area px, and a track that is BIG (median area >= clutter_ok_area),
+# fast (>= clutter_ok_speed px/frame), >= clutter_ok_points long and a clean parabola (fit <= clutter_ok_rms) is a
+# throw even when its frames were cluttered (leaves flutter in place: slow, rough, no arc). clutter_keep_big 0 /
+# clutter_ok_area 0 = off (the old rule). It must still pass strong_throw to alert. clutter_big_cams: the cameras F10 is
+# on for (6 Dec 2026, the user: the gate camera only — on the road camera the laptop replay of 29 site recordings lost
+# real throws, e.g. 5 Dec 15:27:46, while the gate gained the user's throw of 6 Dec 12:17:10 and lost none).
 # warmup: frames that only teach the background — at the start AND, since 28 Nov 2026, after every camera (re)connect
 # (rewarm(): the pipeline calls it when a new source delivers — the old background and half tracks do not carry over).
 # min_side_points: seen at least this often on each side of the line (before and after the crossing).
@@ -360,6 +371,8 @@ class ThrowDetector:
         import numpy as np
         self.cv2, self.np = cv2, np
         self.c = {**DEFAULTS, **(cfg or {})}
+        if camera not in (self.c.get("clutter_big_cams") or ()):          # F10 only on its cameras (the old rule elsewhere)
+            self.c.update(clutter_keep_big=0, clutter_ok_area=0)
         self.camera = camera
         self.frame = frame
         W, H = frame
@@ -429,7 +442,13 @@ class ThrowDetector:
         self.cluttered = len(spots) > self.c["max_spots"]
         if self.cluttered:                                           # grass in a storm: keep the smallest (a thrown
             self.stats["frames_too_many_spots"] += 1                 # object is small), never thousands of tracks
-            spots = sorted(spots, key=lambda s: s[2])[: self.c["max_spots"]]
+            by_size = sorted(spots, key=lambda s: s[2])
+            keep = by_size[: self.c["max_spots"]]
+            nb = int(self.c.get("clutter_keep_big") or 0)
+            if nb > 0:                                               # F10: a big thrown packet is not dropped
+                big = [s for s in by_size[self.c["max_spots"]:] if s[2] >= self.c["clutter_big_area"]]
+                keep += big[-nb:]
+            spots = keep
         return spots
 
     def _moving(self, t, vehicles):
@@ -560,8 +579,9 @@ class ThrowDetector:
             self.stats["single_spots"] += 1
             return None
         ok, reason, m = path_test(tr["pts"], *self._wall(tr["pts"]), self.c, tr["area"])
-        if ok and tr.get("noisy", 0) > self.c["clutter_frac"] * len(tr["pts"]):   # mostly from cluttered frames (too many
-            ok, reason = False, "clutter"                            # spots: grass in a gust) — chance, not a throw
+        if ok and tr.get("noisy", 0) > self.c["clutter_frac"] * len(tr["pts"]) and not self._clean_big(tr, m):
+            ok, reason = False, "clutter"                            # mostly from cluttered frames (too many spots:
+                                                                     # grass in a gust) — chance, not a throw
         self.stats[reason] += 1
         if self.debug is not None and len(tr["pts"]) >= 3:            # replay --debug: every decided track, and why
             self.debug.append({"reason": reason, **m, "track": [[f, round(x), round(y)] for f, x, y in tr["pts"]],
@@ -573,6 +593,13 @@ class ThrowDetector:
                 "track": [[f, round(x, 1), round(y, 1)] for f, x, y in tr["pts"]],
                 "area_px": sorted(tr["area"])[len(tr["area"]) // 2], **m,
                 "direction": [round(tr["pts"][-1][1] - tr["pts"][0][1]), round(tr["pts"][-1][2] - tr["pts"][0][2])]}
+
+    def _clean_big(self, tr, m):
+        """F10: a big, fast, clean arc is a thrown thing even in a frame full of leaves"""
+        c, ar = self.c, sorted(tr["area"])
+        return (bool(c.get("clutter_ok_area")) and ar[len(ar) // 2] >= c["clutter_ok_area"]
+                and m.get("speed_px_f", 0) >= c["clutter_ok_speed"] and len(tr["pts"]) >= c["clutter_ok_points"]
+                and m.get("curve") == "parabola" and m.get("fit_rms", 99) <= c["clutter_ok_rms"])
 
     # ── review picture: 3 crops around the track (t-1, t, t+1 at the crossing) + the band with the track ─────────
     def review_image(self, ev):
