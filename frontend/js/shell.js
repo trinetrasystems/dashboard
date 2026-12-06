@@ -552,9 +552,9 @@ document.head.insertAdjacentHTML('beforeend', `<style>
   @media (prefers-reduced-motion: reduce) { .alert-strip.crit { animation: none; } }
 </style>`);
 
-// (6 Dec 2026, the user) the alert sound is the user's own file (assets/alert.mp3, "censor beep", 2.1 s, raised to full
-// volume) played TWICE; until it has loaded (or if it cannot be decoded) two long 2 s beeps instead. Served with the
-// page (no internet needed).
+// (6 Dec 2026, the user) the alert sound is the user's own "censor beep" (1 kHz) made ONE continuous 5 s beep at full
+// volume (assets/alert.mp3), played once; until it has loaded (or if it cannot be decoded) a 5 s 1 kHz beep instead.
+// Served with the page (no internet needed).
 function loadAlertSound(c) {
   if (ALERT_STRIP.buf || ALERT_STRIP.loading) return;
   ALERT_STRIP.loading = fetch('/assets/alert.mp3').then(r => r.ok ? r.arrayBuffer() : Promise.reject(r.status))
@@ -571,21 +571,17 @@ function beep(critical) {
     if (c.state === 'suspended') c.resume();
     loadAlertSound(c);
     const buf = ALERT_STRIP.buf;
-    if (buf) {                                                     // the user's sound, two times (0.3 s apart)
-      [0, buf.duration + 0.3].forEach((at) => {
-        const src = c.createBufferSource(); src.buffer = buf; src.connect(c.destination); src.start(c.currentTime + 0.05 + at);
-      });
+    if (buf) {                                                     // the user's beep: one continuous 5 s sound
+      const src = c.createBufferSource(); src.buffer = buf; src.connect(c.destination); src.start(c.currentTime + 0.05);
       return;
     }
-    [0, 2.5].forEach((at) => {                                     // fallback: two long beeps, 2 s each, full volume
-      const t = c.currentTime + 0.05 + at, o = c.createOscillator(), g = c.createGain();
-      o.type = 'square'; o.frequency.value = 1500;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.95, t + 0.02);
-      g.gain.setValueAtTime(0.95, t + 1.97);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.0);
-      o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + 2.02);
-    });
+    const t = c.currentTime + 0.05, o = c.createOscillator(), g = c.createGain();   // fallback: 5 s, 1 kHz, full volume
+    o.type = 'sine'; o.frequency.value = 1000;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.97, t + 0.02);
+    g.gain.setValueAtTime(0.97, t + 4.97);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 5.0);
+    o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + 5.02);
   } catch (_) { /* no audio here */ }
 }
 ['click', 'keydown'].forEach(ev => document.addEventListener(ev, () => {         // browsers allow sound after a gesture
