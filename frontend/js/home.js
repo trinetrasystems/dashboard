@@ -4,7 +4,8 @@
  * pictures every 10 s — only while the page is shown (28 Nov 2026: simple and light for many cameras).
  * ──────────────────────────────────────────────────────────────────────────── */
 const $ = (id) => document.getElementById(id);
-const H = { d: null, picTick: 0, kind: '', n: 20 };   // kind: the Today's-alerts filter ('' = all), n: rows shown
+const H = { d: null, picTick: 0, kind: '' };          // kind: the Today's-alerts filter ('' = all)
+const hlPager = pager('hl-pager', () => load(false), 10);   // Today's alerts: 10 a page (5 on a phone), from the server
 const KINDS = [
   { key: 'throw', title: 'Throws over the wall', icon: 'alert-triangle' },
   { key: 'unattended', title: 'Unattended objects', icon: 'package' },
@@ -67,13 +68,12 @@ function renderList(d) {                             // today's main alerts, new
         <div class="hl-meta">${escapeHtml(a.camera)} · ${when(a.triggered_at)}</div></div>
       <div class="hl-side">${status(a)}${ack && !a.acked && !a.false_alarm ? `<button class="btn primary" data-ack="${a.id}">✓ Acknowledge</button>` : ''}</div>
     </div>`).join('') : `<div class="empty">No ${kt ? escapeHtml(kt.toLowerCase()) : 'alerts'} today.</div>`;
-  $('hl-more').innerHTML = d.list_total > L.length
-    ? `<button type="button" class="btn" id="hl-more-btn">Show more (${d.list_total - L.length} older today)</button>` : '';
+  hlPager.total(d.list_total || 0);
 }
 
 function pickKind(kind, scroll) {
   H.kind = H.kind === kind && scroll ? '' : kind;    // a count clicked again: back to all
-  H.n = 20;
+  hlPager.reset();
   if (H.d) { renderToday(H.d); }
   load(false);
   if (scroll) $('home-list').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -98,9 +98,10 @@ function renderCams(d, pics) {
 
 async function load(pics) {
   let d;
-  const kind = H.kind;
-  try { d = await apiGet(`/api/home?kind=${encodeURIComponent(kind)}&n=${H.n}`); } catch (_) { return; }
-  if (kind !== H.kind) return;                        // the filter changed while this was on its way
+  const kind = H.kind, page = hlPager.page;
+  const q = new URLSearchParams({ kind, n: hlPager.size, offset: (page - 1) * hlPager.size });
+  try { d = await apiGet(`/api/home?${q}`); } catch (_) { return; }
+  if (kind !== H.kind || page !== hlPager.page) return;   // the filter / page changed while this was on its way
   H.d = d; renderNow(d); renderToday(d); renderList(d); renderCams(d, pics);
 }
 
@@ -127,7 +128,6 @@ onReady(() => {
     const a = e.target.closest('[data-ack]'); if (a) return ackOne(a.dataset.ack);
     const r = e.target.closest('[data-pic]'); if (r) openModal({ title: r.dataset.title, sub: r.dataset.sub, filename: r.dataset.pic });
   });
-  $('hl-more').addEventListener('click', (e) => { if (e.target.closest('#hl-more-btn')) { H.n += 20; load(false); } });
   $('home-cams').addEventListener('click', (e) => {
     const i = e.target.closest('[data-full]'); if (!i) return;
     window.open(i.src, '_blank', 'noopener');

@@ -2361,12 +2361,12 @@ MAIN_KEYS = ("throw", "unattended", "parked", "loiter", "climb")
 
 
 @app.get("/api/home")
-def api_home(kind: str = "", n: int = 20):
+def api_home(kind: str = "", n: int = 10, offset: int = 0):
     """the Live page in one call: open main alerts (newest 6), today's main alerts by kind, open minor alerts, cameras;
     and (6 Dec 2026, the user) today's main alerts newest first — all kinds mixed, or one kind (`kind`, a MAIN_KEYS
-    name: the Live page's filter) — the newest `n` of them"""
+    name: the Live page's filter) — a page of them: `n` rows from `offset` (the Live page's pager)"""
     since = _utc_bounds(datetime.now().date())[0]
-    n = max(1, min(int(n or 20), 500))
+    n, offset = max(1, min(int(n or 10), 100)), max(0, int(offset or 0))
     conn = db()
     try:
         keys = {}
@@ -2381,7 +2381,7 @@ def api_home(kind: str = "", n: int = 20):
         want = [rid for rid, k in keys.items() if (k == kind if kind in MAIN_KEYS else k in MAIN_KEYS)]
         qs = ",".join("?" * len(want)) or "NULL"
         list_rows = conn.execute(f"SELECT * FROM alerts WHERE triggered_at>=? AND {_SEV}='critical' AND rule_id IN ({qs}) "
-                                 f"ORDER BY triggered_at DESC, id DESC LIMIT ?", (since, *want, n)).fetchall()
+                                 f"ORDER BY triggered_at DESC, id DESC LIMIT ? OFFSET ?", (since, *want, n, offset)).fetchall()
         list_total = conn.execute(f"SELECT COUNT(*) FROM alerts WHERE triggered_at>=? AND {_SEV}='critical' AND rule_id IN ({qs})",
                                   (since, *want)).fetchone()[0]
         rows = conn.execute(f"SELECT * FROM alerts WHERE acknowledged=0 AND {_SEV}='critical' ORDER BY id DESC LIMIT 6").fetchall()
