@@ -683,7 +683,8 @@ STRONG = {"min_speed": 30.0, "min_area": 40, "max_rms": 3.5, "min_path": 130, "p
           "long_points": 10, "long_min_speed": 25.0, "long_max_rms": 2.0,
           "short_min_speed": 35.0, "short_min_area": 60, "short_min_path": 100,
           "big_min_area": 90, "big_min_speed": 40.0, "big_min_path": 150, "big_rms_per_path": 0.025,
-          "clean_min_area": 15, "clean_min_speed": 45.0, "clean_min_path": 150, "clean_max_rms": 1.5}
+          "clean_min_area": 15, "clean_min_speed": 45.0, "clean_min_path": 150, "clean_max_rms": 1.5,
+          "fall_min_area": 90, "fall_min_speed": 50.0, "fall_min_path": 150}
 # big_* (F3, 6 Dec 2026, the user's recordings 20261206-121319 / -121656: real throws at 12:13:38 and 12:19:04 measured
 # fit 5.07 / 4.97 px live — frames dropped make a real arc look bumpy — "weak_rough"): a BIG (>= big_min_area), fast,
 # long track may be as rough as big_rms_per_path of its path. Checked on all 1058 logged throws: only the user's throws
@@ -694,6 +695,11 @@ STRONG = {"min_speed": 30.0, "min_area": 40, "max_rms": 3.5, "min_path": 130, "p
 # (fit 1.57 px), measured 28.7 px/frame live → "weak_slow"): a LONG clean arc (>= long_points points, parabola, fit <=
 # long_max_rms) is strong from long_min_speed. Every slow false track of 6 Dec was 12–25 px/frame and short or rough.
 # short_* (6 Dec 2026, see throw.DEFAULTS short_points): a 4-point track is strong only when fast, big and long.
+# fall_* (F7, 6 Dec 2026, the user's recording 20261206-132916: a real throw IN at 13:31:07, a big object (98 px) seen
+# only falling steeply past the pillar for 4 frames — a falling stretch is a straight line, "weak_straight"): a BIG,
+# fast, long track that goes DOWN at every step is strong without an arc. Checked on all 1184 logged throws (5–6 Dec):
+# only 4 more pass, all dark objects falling past the gate pillar (09:12:41 twice, 12:11:41, 13:31:08); a bird or a
+# leaf is small, slow or not falling all the way.
 
 
 def strong_throw(ev, seg=None, cfg=None):
@@ -723,7 +729,10 @@ def strong_throw(ev, seg=None, cfg=None):
     if ev.get("path_px", 0) < c["min_path"]:
         return "weak_short"
     if c["parabola"] and ev.get("curve") != "parabola":
-        return "weak_straight"
+        ys = [p[2] for p in ev.get("track") or []]
+        falling = len(ys) >= 3 and all(b > a for a, b in zip(ys, ys[1:]))
+        if not (falling and area >= c["fall_min_area"] and sp >= c["fall_min_speed"] and path >= c["fall_min_path"]):
+            return "weak_straight"
     ys = [p[2] for p in ev.get("track") or []]
     if seg is not None and ys:
         (ax, ay), (bx, by) = seg
@@ -750,6 +759,10 @@ if __name__ == "__main__":                                              # python
     assert strong_throw(shadow, ((114, 615), (904, 585))) is None                               # a flat line: no rise needed
     assert strong_throw({**ball, "speed_px_f": 14.0}) == "weak_slow" and strong_throw({**ball, "area_px": 11}) == "weak_small"
     assert strong_throw({**ball, "curve": "line"}) == "weak_straight" and strong_throw({**ball, "fit_rms": 4.5}) == "weak_rough"
+    fall = {"speed_px_f": 63.9, "area_px": 98, "fit_rms": 2.99, "path_px": 184, "curve": "line", "points": 4,  # F7: 13:31:07
+            "track": [[0, 1016, 570], [1, 983, 625], [2, 950, 683], [3, 921, 729]]}
+    assert strong_throw(fall) is None and strong_throw({**fall, "area_px": 60}) == "weak_straight"
+    assert strong_throw({**fall, "track": [[0, 921, 729], [1, 950, 683], [2, 983, 625], [3, 1016, 570]]}) == "weak_straight"
     zig = [(f, 900 + (12 if f % 2 else -12) + 3 * f, 430 + 15 * f) for f in range(10)]           # insect / bird
     assert path_test(zig, line, out)[1] == "zigzag"
     assert path_test([(f, 900 + 2 * f, 470 + 2 * f) for f in range(20)], line, out)[1] == "slow"  # drifting leaf
