@@ -1,125 +1,38 @@
 /* ────────────────────────────────────────────────────────────────────────────
- * ALERTS — the alert history (filters, server pages, acknowledge), the alert rules the client sets up (presence,
- * dwell, count, offline; region, who, cameras, days / hours, gap, repeat, cooldown, severity, sound) and the regions
- * (the shared zone editor; the client's admins).
+ * ALERTS — the alert settings (6 Dec 2026, the user: the alert log moved to Logs & Charts; this page only says what
+ * is alerted, made very plain): each built-in alert as a card — On / Off, a few time choices, last alert, "Saved".
+ * Custom rules (presence, dwell, count, offline; region, who, cameras, days / hours …) and the Bluetooth speaker:
+ * the Trinetra team only.
  * ──────────────────────────────────────────────────────────────────────────── */
 const $ = (id) => document.getElementById(id);
-const S = { tab: 'history', range: null, sev: '', status: '', camera: '', q: '', rules: [], cams: {}, special: {},
-            editing: null, seq: 0 };
+const S = { tab: 'rules', rules: [], cams: {}, special: {}, editing: null, saved: null };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const TYPE = { presence: 'In the region', dwell: 'Stays in the region', count: 'Too many in the region', offline: 'Camera offline' };
 const WHO = { person: 'a person', object: 'an object', any: 'a person or an object' };
-const alPager = pager('al-pager', () => loadHistory());
 const rulePager = pager('rule-pager', () => renderRules());
 
 function fmtTs(iso) {
   const d = new Date(iso.endsWith('Z') ? iso : iso + 'Z');
   return `${fmtDay(d)} · ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
+/* "today 14:41" · "yesterday 18:02" · "5 Dec 10:33" */
+function whenShort(iso) {
+  const d = new Date(iso.endsWith('Z') ? iso : iso + 'Z'), hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const t = isoDay(d), now = new Date();
+  return t === isoDay(now) ? `today ${hm}` : t === isoDay(addDays(now, -1)) ? `yesterday ${hm}` : `${fmtDay(d)} ${hm}`;
+}
 const sevTag = (s) => s === 'critical' ? '<span class="tag bad">Main</span>' : '<span class="tag">Minor</span>';
 
-/* ════════ tabs ════════ */
+/* ════════ tabs (the Speaker tab: Trinetra team only) ════════ */
 function showTab(t) {
-  if (t === 'speaker' && !can('alert_rules')) t = 'history';
+  if (t === 'speaker' && !can('support')) t = 'rules';
   S.tab = t;
   document.querySelectorAll('#al-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
-  ['history', 'rules', 'speaker'].forEach(x => { $(`tab-${x}`).hidden = x !== t; });
-  document.querySelectorAll('#date-pill, #range-seg').forEach(e => { e.style.visibility = t === 'history' ? '' : 'hidden'; });
-  const s = document.querySelector('.page-head .search'); if (s) s.hidden = t !== 'history';
+  ['rules', 'speaker'].forEach(x => { const e = $(`tab-${x}`); if (e) e.hidden = x !== t; });   // (admins: no speaker)
   history.replaceState(null, '', `${location.search}#${t}`);
   if (t === 'rules') loadRules();
   clearInterval(SPK.timer);
   if (t === 'speaker') { loadSpeaker(); SPK.timer = setInterval(() => { if (!document.hidden) loadSpeaker(); }, 3000); }
-}
-
-/* ════════ the alerts ════════ */
-async function loadHistory() {
-  if (!S.range) return;
-  const seq = ++S.seq;
-  const q = new URLSearchParams({ date_from: S.range.from, date_to: S.range.to, page: alPager.page, size: alPager.size });
-  if (S.sev) q.set('severity', S.sev);
-  if (S.status) q.set('status', S.status);
-  if (S.camera) q.set('camera', S.camera);
-  if (S.q) q.set('q', S.q);
-  let d;
-  try { d = await apiGet(`/api/alerts?${q}`); } catch (e) { toast(`Could not load the alerts: ${e.message}`); return; }
-  if (seq !== S.seq) return;
-  $('al-count').textContent = d.total;
-  alPager.total(d.total);
-  const sel = $('cam-filter'), cur = sel.value;
-  sel.innerHTML = '<option value="">All cameras</option>' + d.cameras.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
-  sel.value = d.cameras.includes(cur) ? cur : '';
-  const ack = can('manage_alerts'), fa = can('admin');
-  $('fa-count').textContent = d.false_alarms || 0;
-  // (6 Dec 2026, the user) a click anywhere on a row opens its picture (buttons in the row keep their own job)
-  $('al-body').innerHTML = d.items.length ? d.items.map(a => `<tr class="${a.false_alarm ? 'row-fa' : a.acked || a.severity !== 'critical' ? '' : 'row-crit'}${a.has_image ? ' row-pic' : ''}"${a.has_image ? ` data-row="${a.id}" title="Click to see the picture"` : ''}>
-      <td class="nowrap">${fmtTs(a.triggered_at)}</td>
-      <td><div class="who-name">${escapeHtml(a.rule_name)}</div>${sevTag(a.severity)}</td>
-      <td>${escapeHtml(a.message)}${a.badge && a.kind !== 'offline' ? `<div class="emp-cell-sub">${escapeHtml(a.badge)}</div>` : ''}</td>
-      <td>${escapeHtml(a.camera)}${a.zone ? `<div class="emp-cell-sub">${escapeHtml(a.zone)}</div>` : ''}</td>
-      <td>${a.has_image ? `<button class="snap-thumb" data-snap="${a.id}" title="Open the snapshot"><img src="/images/${encodeURIComponent(a.image)}" alt="" loading="lazy"></button>` : '<span class="muted">—</span>'}</td>
-      <td class="nowrap">${statusCell(a, ack, fa)}</td>
-    </tr>`).join('') : `<tr><td colspan="6" class="empty">No alerts ${S.q || S.sev || S.status || S.camera ? 'match' : 'in this period'}.</td></tr>`;
-  S.items = d.items;
-}
-
-function statusCell(a, ack, fa) {
-  if (a.false_alarm) {
-    return `<span class="tag fa">False alarm</span><div class="emp-cell-sub">${escapeHtml(a.verdict_by || '')}</div>`
-      + (a.verdict_note ? `<div class="emp-cell-sub fa-note">${escapeHtml(a.verdict_note)}</div>` : '')
-      + (fa ? `<button class="link-btn" data-fa-undo="${a.id}">Undo</button>` : '');
-  }
-  const st = a.acked ? `<span class="tag on_desk">Acknowledged</span><div class="emp-cell-sub">${escapeHtml(a.acked_by || '')}</div>`
-    : (ack ? `<button class="btn sm" data-ack="${a.id}"><span class="ic-inline">✓</span>Acknowledge</button>` : '<span class="tag warn">Open</span>');
-  return st + (fa && a.can_false_alarm ? `<div><button class="btn sm ghost fa-btn" data-fa="${a.id}">False alarm</button></div>` : '');
-}
-/* what marking this alert as a false alarm teaches the detection (PERIMETER_THROW_DETECTION_SPEC §7.8) */
-const LEARN = {
-  bank: 'The detection learns from this at once: this part of the picture is added to the normal scene, so the same thing is not alerted again.',
-  negatives: 'This moving object is kept as a "not a throw" example. It is used the next time the Trinetra team trains the throw check.',
-  none: 'Kept in the false-alarm count only — nothing is learned from it. If a region often gives false alarms, change the region or its times.',
-};
-function openFalseAlarm(id) {
-  const a = (S.items || []).find(x => x.id === Number(id)); if (!a) return;
-  S.fa = a;
-  $('fa-sub').textContent = `${a.rule_name} · ${a.camera}${a.zone ? ' · ' + a.zone : ''} · ${fmtTs(a.triggered_at)}`;
-  $('fa-learn').textContent = LEARN[a.learn] || LEARN.none;
-  $('fa-form').reset();
-  $('fa-modal').hidden = false;
-  $('fa-form').note.focus();
-}
-async function saveFalseAlarm(e) {
-  e.preventDefault();
-  const a = S.fa; if (!a) return;
-  $('fa-save').disabled = true;
-  try {
-    await apiPost(`/api/alerts/${a.id}/false-alarm`, { note: $('fa-form').note.value.trim() });
-    $('fa-modal').hidden = true; toast('Marked as a false alarm'); loadHistory(); refreshAlertStrip();
-  } catch (err) { toast(err.message); }
-  finally { $('fa-save').disabled = false; }
-}
-async function undoFalseAlarm(id) {
-  if (!confirm('Take back "false alarm" on this alert? Anything the detection learned from it is taken back too.')) return;
-  try { await apiDelete(`/api/alerts/${id}/false-alarm`); toast('No longer a false alarm'); loadHistory(); }
-  catch (e) { toast(e.message); }
-}
-
-async function ack(id) {
-  try { await apiPost(`/api/alerts/${id}/ack`, {}); toast('Acknowledged'); loadHistory(); refreshAlertStrip(); }
-  catch (e) { toast(e.message); }
-}
-async function ackAll() {
-  if (!confirm('Acknowledge every open alert?')) return;
-  try { const r = await apiPost('/api/alerts/ack-all', {}); toast(`${r.acknowledged} alert(s) acknowledged`); loadHistory(); refreshAlertStrip(); }
-  catch (e) { toast(e.message); }
-}
-function openSnap(id) {
-  const a = (S.items || []).find(x => x.id === Number(id)); if (!a) return;
-  $('snap-title').textContent = a.rule_name;
-  $('snap-sub').textContent = `${a.message} · ${a.camera}${a.zone ? ' · ' + a.zone : ''} · ${fmtTs(a.triggered_at)}`;
-  $('snap-img').src = `/images/${encodeURIComponent(a.image)}`;
-  $('snap-modal').hidden = false;
-  zoomPicture($('snap-img'));                          // zoom in / out: wheel, pinch, + − buttons
 }
 
 /* ════════ rules ════════ */
@@ -146,56 +59,85 @@ function activeText(r) {
   const days = r.days.length === 7 ? 'every day' : r.days.length === 5 && r.days.every(d => d < 5) ? 'Mon–Fri' : r.days.map(d => DAYS[d]).join(', ');
   return `${days} · ${r.start ? `${r.start}–${r.end}` : 'all day'}`;
 }
-/* the built-in alerts (rule.key from the server) as plain switches; a time box (seconds or minutes) where one applies.
-   29 Nov 2026 (the user): Unattended object = an object near the wall OR a new object in a landing zone, one time for
-   both, people around it or not; loitering = a person near the wall; climbing = a person on the perimeter line. */
+/* the built-in alerts (rule.key from the server). 29 Nov 2026 (the user): Unattended object = an object near the wall
+   OR a new object in a landing zone, one time for both; loitering = a person near the wall; climbing = a person on the
+   perimeter line. times: the quick choices in seconds (any other time: "Other"). */
 const MAIN = [
-  { key: 'throw', also: ['landed'], title: 'Person throws something over the wall',
-    help: 'An object thrown over the wall (in or out) while a person was in the outside or inside region along the wall in the minute before. If it lands on the watched ground, the same alert says where.' },
-  { key: 'unattended', also: ['unattended_near'], time: 'unattended_near', title: 'Unattended object',
-    help: 'An object stays in the outside region along the wall or on the watched ground for longer than the time you set — whether people are around it or not.' },
-  { key: 'parked', time: 'parked', title: 'Unattended vehicle',
-    help: 'The same vehicle stays parked in one place, on any camera, for longer than the time you set. The alert says since when it is parked.' },
-  { key: 'loiter', time: 'loiter', title: 'Person loitering near the wall',
-    help: 'A person stays in the outside region along the wall for longer than the time you set.' },
-  { key: 'climb', title: 'Person climbing over the wall',
-    help: 'A person is seen on the perimeter line (the wall top), or crosses it — at once.' },
+  { key: 'throw', also: ['landed'], icon: 'upload', title: 'Something thrown over the wall',
+    help: 'A person near the wall throws an object over it — in or out. If it lands inside, the alert also says where.' },
+  { key: 'climb', icon: 'arrow-up', title: 'Person climbing the wall',
+    help: 'A person is on top of the wall or climbs over it. Alerts at once.' },
+  { key: 'unattended', also: ['unattended_near'], time: 'unattended_near', icon: 'package', title: 'Unattended object',
+    help: 'A bag or object is left near the wall, or lands on the ground inside, and stays there.',
+    times: [30, 60, 120, 300, 600], ask: 'Alert when it stays longer than' },
+  { key: 'parked', time: 'parked', icon: 'car', title: 'Unattended vehicle',
+    help: 'A vehicle stays parked in one place outside the wall. The alert says since when.',
+    times: [300, 600, 900, 1800, 3600], ask: 'Alert when it stays parked longer than' },
+  { key: 'loiter', time: 'loiter', icon: 'walk', title: 'Person loitering near the wall',
+    help: 'A person keeps standing or walking around outside, near the wall.',
+    times: [60, 120, 300, 600, 900], ask: 'Alert when the person stays longer than' },
 ];
 const MINOR = [
-  { key: 'offline', title: 'Camera offline', help: 'A camera sends no video for 5 minutes.' },
+  { key: 'offline', icon: 'wifi-off', title: 'Camera offline', help: 'A camera stops sending video for 5 minutes.' },
 ];
-function timeBox(m, edit) {
-  const r = S.rules.find(x => x.key === m.time);
-  if (!r) return '';
-  const secs = Math.round(r.minutes * 60), inSec = secs < 60 || secs % 60 !== 0;
-  const dis = edit ? '' : 'disabled';
-  return `<label class="as-min">after <input type="number" min="1" max="${inSec ? 3600 : 1440}" value="${inSec ? secs : secs / 60}" data-mkey="${m.key}" ${dis}>
-      <select data-mkey="${m.key}" data-unit ${dis}><option value="s"${inSec ? ' selected' : ''}>sec</option><option value="m"${inSec ? '' : ' selected'}>min</option></select></label>`;
+const ALL = [...MAIN, ...MINOR];
+const secsText = (s) => s < 60 ? `${s} sec` : s % 3600 === 0 && s >= 3600 ? `${s / 3600} hour${s > 3600 ? 's' : ''}` : s % 60 === 0 ? `${s / 60} min` : `${s} sec`;
+
+function whenBox(m, r, edit) {
+  const t = S.rules.find(x => x.key === m.time);
+  if (!t) return '';
+  const secs = Math.round(t.minutes * 60), preset = m.times.includes(secs), other = !preset || S.other === m.key;
+  const inSec = secs < 60 || secs % 60 !== 0, dis = edit && r.enabled ? '' : 'disabled';
+  return `<div class="as-when">
+      <div class="as-ask">${escapeHtml(m.ask)}</div>
+      <div class="as-chips" role="radiogroup" aria-label="${escapeHtml(m.ask)}">
+        ${m.times.map(v => `<button type="button" class="as-chip${v === secs && !other ? ' on' : ''}" data-tkey="${m.key}" data-secs="${v}" role="radio" aria-checked="${v === secs && !other}" ${dis}>${secsText(v)}</button>`).join('')}
+        <button type="button" class="as-chip${other ? ' on' : ''}" data-other="${m.key}" role="radio" aria-checked="${other}" ${dis}>Other${other && !preset ? `: ${secsText(secs)}` : '…'}</button>
+      </div>
+      ${other ? `<label class="as-min">Other time <input type="number" min="1" max="${inSec ? 3600 : 1440}" value="${inSec ? secs : secs / 60}" data-mkey="${m.key}" ${dis}>
+        <select data-mkey="${m.key}" data-unit ${dis}><option value="s"${inSec ? ' selected' : ''}>sec</option><option value="m"${inSec ? '' : ' selected'}>min</option></select></label>` : ''}
+    </div>`;
 }
-function settingRow(m, edit) {
+function settingCard(m, edit, loud) {
   const r = S.rules.find(x => x.key === m.key);
   if (!r) return '';
-  return `<div class="as-item${r.enabled ? '' : ' off'}" data-key="${m.key}">
-      <label class="as-switch"><input type="checkbox" data-skey="${m.key}" ${r.enabled ? 'checked' : ''} ${edit ? '' : 'disabled'}><span class="as-track"></span></label>
-      <div class="as-text"><div class="as-title">${escapeHtml(m.title)}</div><div class="as-help">${escapeHtml(m.help)}</div></div>
-      ${m.time ? timeBox(m, edit) : ''}
-      <div class="as-last">${r.last_alert ? `last: ${fmtTs(r.last_alert)}` : 'no alert yet'}</div>
+  const saved = S.saved && S.saved.key === m.key && Date.now() - S.saved.at < 2500;
+  return `<div class="as-card ${r.enabled ? 'on' : 'off'} ${loud ? 'loud' : 'quiet'}" data-key="${m.key}">
+      <div class="as-top">
+        <div class="as-ic">${icon(m.icon)}</div>
+        <div class="as-name"><div class="as-title">${escapeHtml(m.title)}</div>
+          <div class="as-state">${r.enabled ? (loud ? 'On — siren + flashing bar' : 'On — listed in the alert log') : 'Off — you will not be alerted'}</div></div>
+        <label class="as-switch as-big" title="${r.enabled ? 'Switch off' : 'Switch on'}">
+          <input type="checkbox" data-skey="${m.key}" ${r.enabled ? 'checked' : ''} ${edit ? '' : 'disabled'} aria-label="${escapeHtml(m.title)}">
+          <span class="as-track"></span><span class="as-onoff">${r.enabled ? 'ON' : 'OFF'}</span></label>
+      </div>
+      <p class="as-help">${escapeHtml(m.help)}</p>
+      ${m.time ? whenBox(m, r, edit) : ''}
+      <div class="as-foot"><span>${icon('clock')}${r.last_alert ? `Last alert: ${whenShort(r.last_alert)}` : 'No alert yet'}</span>
+        ${saved ? '<span class="as-saved">✓ Saved</span>' : ''}</div>
     </div>`;
 }
 function renderSettings() {
   const edit = can('alert_rules');
-  $('as-main').innerHTML = MAIN.map(m => settingRow(m, edit)).join('') || '<div class="empty">—</div>';
-  $('as-minor').innerHTML = MINOR.map(m => settingRow(m, edit)).join('') || '<div class="empty">—</div>';
+  $('as-main').innerHTML = MAIN.map(m => settingCard(m, edit, true)).join('') || '<div class="empty">—</div>';
+  $('as-minor').innerHTML = MINOR.map(m => settingCard(m, edit, false)).join('') || '<div class="empty">—</div>';
+  const shown = ALL.map(m => S.rules.find(x => x.key === m.key)).filter(Boolean), on = shown.filter(r => r.enabled).length;
+  $('as-summary').innerHTML = `<div class="as-sum-ic ${on ? 'ok' : 'bad'}">${icon(on ? 'shield' : 'alert')}</div>
+    <div class="as-sum-text"><div class="as-sum-big">${on} of ${shown.length} alerts are on</div>
+      <div class="as-sum-sub">${edit ? 'Tap a switch to turn an alert on or off. Changes work at once — nothing to save.'
+        : 'Only an admin can change these settings.'}</div></div>`;
   $('rules-custom').hidden = !can('support');
 }
 async function setRule(key, patch) {
-  const m = [...MAIN, ...MINOR].find(x => x.key === key);
-  const rules = S.rules.filter(x => x.key === key || (m.also || []).includes(x.key));
+  const m = ALL.find(x => x.key === key);
+  const rules = S.rules.filter(x => x.key === key || (m.also || []).includes(x.key));   // one switch / time for both
   try {
     for (const r of rules) await apiPut(`/api/alert-rules/${r.id}`, { ...r, ...patch });
-    const secs = Math.round((patch.minutes || 0) * 60);
-    toast(patch.minutes ? `${m.title}: after ${secs % 60 ? `${secs} s` : `${secs / 60} min`}` : `${m.title}: ${patch.enabled ? 'on' : 'off'}`);
+    S.saved = { key, at: Date.now() };
+    toast(patch.minutes ? `${m.title}: alert after ${secsText(Math.round(patch.minutes * 60))}` : `${m.title}: ${patch.enabled ? 'ON' : 'OFF'}`);
+    setTimeout(() => { if (S.saved && S.saved.key === key) renderSettings(); }, 2600);
   } catch (e) { toast(e.message); }
+  if (patch.minutes && m.times.includes(Math.round(patch.minutes * 60)) && S.other === key) S.other = null;
   loadRules();
 }
 function renderRules() {
@@ -343,29 +285,11 @@ async function speakerJob(path, body = {}, msg) {
 
 /* ════════ start ════════ */
 onReady(() => {
-  document.querySelectorAll('[data-need]').forEach(e => { if (!can(e.dataset.need)) e.hidden = true; });
-  initSearch({ placeholder: 'Search rule, message, camera, region…', onFilter: (q) => { S.q = q; alPager.reset(); loadHistory(); } });
+  const team = can('support');
+  $('al-tabs').hidden = !team;                            // the client's admins: one plain page, no tabs
+  if (!team) $('tab-speaker').remove();
   document.querySelectorAll('#al-tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
-  const segFilter = (id, key, attr) => document.querySelectorAll(`#${id} button`).forEach(b => b.addEventListener('click', () => {
-    S[key] = b.dataset[attr]; document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('active', x === b));
-    alPager.reset(); loadHistory(); }));
-  segFilter('sev-filter', 'sev', 'sev'); segFilter('status-filter', 'status', 'status');
-  $('cam-filter').addEventListener('change', (e) => { S.camera = e.target.value; alPager.reset(); loadHistory(); });
-  $('ack-all').addEventListener('click', ackAll);
-  $('al-body').addEventListener('click', (e) => {
-    const a = e.target.closest('[data-ack]'); if (a) return ack(a.dataset.ack);
-    const f = e.target.closest('[data-fa]'); if (f) return openFalseAlarm(f.dataset.fa);
-    const u = e.target.closest('[data-fa-undo]'); if (u) return undoFalseAlarm(u.dataset.faUndo);
-    const s = e.target.closest('[data-snap]'); if (s) return openSnap(s.dataset.snap);
-    if (e.target.closest('button, a, input, select, textarea, label')) return;
-    const r = e.target.closest('tr[data-row]'); if (r) openSnap(r.dataset.row);
-  });
-  $('snap-close').addEventListener('click', () => { $('snap-modal').hidden = true; });
-  $('fa-form').addEventListener('submit', saveFalseAlarm);
-  ['fa-close', 'fa-cancel'].forEach(x => $(x).addEventListener('click', () => { $('fa-modal').hidden = true; }));
-  $('fa-modal').addEventListener('click', (e) => { if (e.target.id === 'fa-modal') $('fa-modal').hidden = true; });
-  $('snap-modal').addEventListener('click', (e) => { if (e.target.id === 'snap-modal') $('snap-modal').hidden = true; });
-  // rules
+  // custom rules (team)
   $('rule-new').addEventListener('click', () => openRule(null));
   $('rule-body').addEventListener('click', (e) => {
     const ed = e.target.closest('[data-edit]'); if (ed) return openRule(S.rules.find(r => r.id === Number(ed.dataset.edit)));
@@ -373,24 +297,33 @@ onReady(() => {
   });
   $('rule-body').addEventListener('change', (e) => { const t = e.target.closest('[data-toggle]'); if (t) toggleRule(t.dataset.toggle, t.checked); });
   $('rule-form').addEventListener('submit', saveRule);
+  // the alert cards: on / off, a time choice, "Other" time
+  $('tab-rules').addEventListener('click', (e) => {
+    const c = e.target.closest('[data-tkey]');
+    if (c && !c.disabled) { S.other = null; return setRule(c.dataset.tkey, { minutes: Number(c.dataset.secs) / 60 }); }
+    const o = e.target.closest('[data-other]');
+    if (o && !o.disabled) { S.other = o.dataset.other; renderSettings(); const i = document.querySelector(`.as-card[data-key="${o.dataset.other}"] .as-min input`); if (i) i.focus(); }
+  });
   $('tab-rules').addEventListener('change', (e) => {
     const t = e.target.closest('[data-skey]'); if (t) return setRule(t.dataset.skey, { enabled: t.checked });
     const n = e.target.closest('[data-mkey]');
-    if (n) {                                              // the time box: a number + sec / min → minutes (5 s … 1440 min)
+    if (n) {                                              // the "Other" time: a number + sec / min → minutes (5 s … 1440 min)
       const box = n.closest('.as-min'), v = Number(box.querySelector('input').value), unit = box.querySelector('select').value;
       const secs = Math.round(unit === 's' ? v : v * 60);
       if (secs >= 5 && secs <= 1440 * 60) setRule(n.dataset.mkey, { minutes: secs / 60 });
       else { toast('Time: 5 seconds to 1440 minutes'); loadRules(); }
     }
   });
-  // speaker
-  $('spk-enabled').addEventListener('change', (e) => speakerSave({ enabled: e.target.checked }));
-  $('spk-repeat').addEventListener('change', (e) => speakerSave({ repeat_s: Number(e.target.value) }));
-  $('spk-test').addEventListener('click', () => speakerJob('/api/speaker/test', { severity: 'critical' }, 'Test beep sent to the speaker'));
-  $('spk-scan').addEventListener('click', () => speakerJob('/api/speaker/scan', {}, 'Searching for speakers (12 s)…'));
-  $('spk-forget').addEventListener('click', () => { if (confirm('Remove this speaker from the Jetson? The beep switches off.')) speakerJob('/api/speaker/forget', {}, 'Speaker removed'); });
-  $('spk-found').addEventListener('click', (e) => { const b = e.target.closest('[data-connect]');
-    if (b) speakerJob('/api/speaker/connect', { mac: b.dataset.connect, name: b.dataset.name }, `Connecting ${b.dataset.name}… (up to 40 s)`); });
+  // speaker (team)
+  if (team) {
+    $('spk-enabled').addEventListener('change', (e) => speakerSave({ enabled: e.target.checked }));
+    $('spk-repeat').addEventListener('change', (e) => speakerSave({ repeat_s: Number(e.target.value) }));
+    $('spk-test').addEventListener('click', () => speakerJob('/api/speaker/test', { severity: 'critical' }, 'Test beep sent to the speaker'));
+    $('spk-scan').addEventListener('click', () => speakerJob('/api/speaker/scan', {}, 'Searching for speakers (12 s)…'));
+    $('spk-forget').addEventListener('click', () => { if (confirm('Remove this speaker from the Jetson? The beep switches off.')) speakerJob('/api/speaker/forget', {}, 'Speaker removed'); });
+    $('spk-found').addEventListener('click', (e) => { const b = e.target.closest('[data-connect]');
+      if (b) speakerJob('/api/speaker/connect', { mac: b.dataset.connect, name: b.dataset.name }, `Connecting ${b.dataset.name}… (up to 40 s)`); });
+  }
   $('rule-form').addEventListener('input', syncForm);
   $('rule-form').addEventListener('change', syncForm);
   $('rule-cams').addEventListener('change', (e) => {
@@ -402,12 +335,7 @@ onReady(() => {
   document.querySelectorAll('#rule-sev button').forEach(b => b.addEventListener('click', () => {
     document.querySelectorAll('#rule-sev button').forEach(x => x.classList.toggle('active', x === b)); syncForm(); }));
   $('rule-close').addEventListener('click', closeRule); $('rule-cancel').addEventListener('click', closeRule);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('rule-modal').hidden) closeRule(); $('snap-modal').hidden = true; } });
-  // live: a new alert reloads the list
-  window.addEventListener('perimeter-alert', () => { if (S.tab === 'history') loadHistory(); });
-  setInterval(() => { if (S.tab === 'history' && !document.hidden) loadHistory(); }, 15000);
-  loadRules();
-  initRangeControl((st) => { S.range = st; alPager.reset(); loadHistory(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('rule-modal').hidden) closeRule(); });
   const t = location.hash.slice(1);
-  showTab(['history', 'rules', 'speaker'].includes(t) ? t : 'history');
+  showTab(t === 'speaker' && team ? 'speaker' : 'rules');
 });

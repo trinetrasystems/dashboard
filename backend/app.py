@@ -1494,6 +1494,8 @@ async def security_guard(request: Request, call_next):
                 await asyncio.to_thread(audit, request, "pages", "Opened page", access.PAGE_LABELS[path])
             elif method == "GET" and path == "/api/detections/export":
                 await asyncio.to_thread(audit, request, "reports", "Downloaded", "detections CSV")
+            elif method == "GET" and path == "/api/alerts/export":
+                await asyncio.to_thread(audit, request, "reports", "Downloaded", "alerts CSV")
             elif method == "GET" and path == "/api/vehicles/export":
                 await asyncio.to_thread(audit, request, "reports", "Downloaded", "vehicle counts CSV")
             elif rule:
@@ -2294,10 +2296,8 @@ def _alert_out(r, archive: Path) -> dict:
 _STATUS_SQL = ("acknowledged=0", "acknowledged=1", "verdict='false_alarm'")   # the status filter's clauses (no arguments)
 
 
-@app.get("/api/alerts")
-def api_alerts(date_from: Optional[str] = None, date_to: Optional[str] = None, severity: str = "", camera: str = "",
-               status: str = "", rule_id: Optional[int] = None, q: str = "", page: int = 1, size: int = 10):
-    """the alert history, newest first, a page at a time (dates: local days, YYYY-MM-DD)"""
+def _alerts_where(date_from, date_to, severity, camera, status, rule_id, q) -> tuple:
+    """the alert list's filters → (where clauses, arguments): the list and its CSV download use the same"""
     where, args = [], []
     try:                                               # local days → UTC range on the stored text (the index is used)
         if date_from:
@@ -2322,6 +2322,14 @@ def api_alerts(date_from: Optional[str] = None, date_to: Optional[str] = None, s
         like = "%" + q.strip()[:80].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         where.append("(rule_name LIKE ? ESCAPE '\\' OR message LIKE ? ESCAPE '\\' OR camera LIKE ? ESCAPE '\\' OR zone LIKE ? ESCAPE '\\' OR badge LIKE ? ESCAPE '\\')")
         args += [like] * 5
+    return where, args
+
+
+@app.get("/api/alerts")
+def api_alerts(date_from: Optional[str] = None, date_to: Optional[str] = None, severity: str = "", camera: str = "",
+               status: str = "", rule_id: Optional[int] = None, q: str = "", page: int = 1, size: int = 10):
+    """the alert history, newest first, a page at a time (dates: local days, YYYY-MM-DD) — the Logs & Charts page"""
+    where, args = _alerts_where(date_from, date_to, severity, camera, status, rule_id, q)
     w = (" WHERE " + " AND ".join(where)) if where else ""
     size, page = max(1, min(size, 100)), max(1, page)
     conn = db()
@@ -2338,6 +2346,41 @@ def api_alerts(date_from: Optional[str] = None, date_to: Optional[str] = None, s
     archive = Path(config.ARCHIVE_DIR)
     return {"items": [_alert_out(r, archive) for r in rows], "total": total, "page": page, "size": size, "cameras": cams,
             "false_alarms": false_alarms}
+
+
+@app.get("/api/alerts/export")
+def api_alerts_export(date_from: Optional[str] = None, date_to: Optional[str] = None, severity: str = "", camera: str = "",
+                      status: str = "", q: str = ""):
+    """(6 Dec 2026) the alert log as CSV (opens in Excel), the same filters as the list; local times"""
+    where, args = _alerts_where(date_from, date_to, severity, camera, status, None, q)
+    w = (" WHERE " + " AND ".join(where)) if where else ""
+    conn = db()
+    try:
+        rows = conn.execute(f"SELECT * FROM alerts{w} ORDER BY triggered_at DESC, id DESC LIMIT 100000", args).fetchall()
+    finally:
+        conn.close()
+    from datetime import timezone
+
+    def local(t):
+        if not t:
+            return ""
+        try:
+            return datetime.fromisoformat(str(t)[:26]).replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return str(t)
+    buf = io.StringIO()
+    wr = csv.writer(buf)
+    wr.writerow(["time", "alert", "level", "what happened", "camera", "region", "status", "by", "note", "picture"])
+    for r in rows:
+        a = _alert_out(r, Path(config.ARCHIVE_DIR))
+        st = "False alarm" if a["false_alarm"] else "Acknowledged" if a["acked"] else "Open"
+        by = a["verdict_by"] if a["false_alarm"] else a["acked_by"] if a["acked"] else ""
+        wr.writerow([_csv_cell(x) for x in (local(a["triggered_at"]), a["rule_name"],
+                                            "Main" if a["severity"] == "critical" else "Minor", a["message"], a["camera"],
+                                            a["zone"], st, by or "", a["verdict_note"], a["image"] or "")])
+    fname = f"trinetra-alerts-{datetime.now():%Y%m%d-%H%M%S}.csv"
+    return StreamingResponse(iter(["\ufeff" + buf.getvalue()]), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
 _SEV = "COALESCE(severity, CASE WHEN kind='breach' THEN 'critical' ELSE 'warning' END)"

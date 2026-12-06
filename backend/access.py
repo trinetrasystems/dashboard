@@ -30,11 +30,11 @@ SESSION_COOKIE = "trn_session"
 
 # (key, label, help) — what an admin can grant a user
 PERMISSIONS = [
-    ("live", "See alerts", "The Live page and the Alerts list (with the pictures)"),
+    ("live", "See alerts", "The Live page (today's alerts, with the pictures) and which alerts are on"),
     ("manage_alerts", "Acknowledge alerts", "Mark alerts as seen (acknowledged)"),
-    ("alert_rules", "Change alert settings", "Switch alerts on / off, their times, and the Bluetooth speaker"),
-    ("logs", "Logs & Charts", "Detection history and charts (with the pictures)"),
-    ("export", "Download logs", "Download the detection log as CSV (Logs & Charts page)"),
+    ("alert_rules", "Change alert settings", "Switch alerts on / off and their times (Alerts page)"),
+    ("logs", "Logs & Charts", "The alert log (every alert, with its picture) and the charts"),
+    ("export", "Download logs", "Download the alert log as CSV (Logs & Charts page)"),
 ]   # (29 Nov 2026: the Visits and Whitelist pages were removed — their permissions with them)
 # Trinetra-side switches (29 Nov 2026, the user): a team-only tool handed to the client. Off (default): the Trinetra team
 # only. On: the client's admins have it, and users whom an admin gives its permission (same key). Settings → Client access.
@@ -345,13 +345,15 @@ class Access:
             return "support"
         if path == "/api/gpio" or path.startswith("/api/gpio/"):
             return "support"                               # GPIO / Relay: the Trinetra team only (never a feature switch)
-        if path == "/api/detections/export" or path == "/api/vehicles/export":
+        if path in ("/api/detections/export", "/api/vehicles/export", "/api/alerts/export"):
             return ("export",)
         if path in ("/api/vehicles/summary", "/api/vehicles/events"):
             return ("live",) if method == "GET" else "support"
         if path in ("/api/detections", "/api/detections/summary"):
             return ("logs",) if method == "GET" else "support"
-        if path in ("/api/sessions/active", "/api/alerts/recent", "/api/alerts", "/api/alerts/live", "/api/home") \
+        if path == "/api/alerts":                           # the alert log: Logs & Charts (6 Dec 2026)
+            return ("live", "logs")
+        if path in ("/api/sessions/active", "/api/alerts/recent", "/api/alerts/live", "/api/home") \
                 or re.fullmatch(r"/api/cameras/[A-Za-z0-9-]{1,40}/picture", path):
             return ("live",)
         if path == "/api/alerts/ack-all" and method == "POST":
@@ -364,7 +366,7 @@ class Access:
         if path == "/api/regions" or path.startswith("/api/regions/"):
             return ("alert_rules",)
         if path == "/api/speaker" or path.startswith("/api/speaker/"):
-            return ("alert_rules",)                        # the Bluetooth speaker (Alerts page → Speaker)
+            return "support"                               # the Bluetooth speaker: Trinetra team only (6 Dec 2026)
         if re.fullmatch(r"/api/alerts/\d+/false-alarm", path) and method in ("POST", "DELETE"):
             return "admin"                                 # the client's admins + the Trinetra team (it teaches the detection)
         if re.fullmatch(r"/api/alerts/\d+/ack", path) and method == "POST":

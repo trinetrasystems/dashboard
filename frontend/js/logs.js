@@ -2,224 +2,22 @@
  * LOGS & CHARTS PAGE — calls real API via api.js
  * ──────────────────────────────────────────────────────────────────────────── */
 
-/* allTime: the Logs page browses the complete history (today AND earlier).
-   Picking a date or month narrows it; clearing them returns to all time. */
-const filters = { search: '', date: '', month: '', badge: '', camera: '', zone: '',
-                  allTime: true };
-
-/* The table is served one page at a time; charts use /api/detections/summary
-   so they still describe the WHOLE filter set, not just the visible page. */
-const PAGE_SIZE = 10;
-let logPage = 0;
-let lastPage = 0;
+/* (6 Dec 2026, the user) the Detection Log and its filter bar were replaced by the alert log (alertlog.js); the
+   charts stay and describe the whole history (/api/detections/summary, all time) plus the last 30 days (/api/stats). */
+const filters = { allTime: true };
 let cachedSummary = null;
-let cachedDetections = [];
 let cachedStats = null;
-let perimeterRules = null;
 
-/* Zone presentation — mirrors the Live page */
-const ZONE_TAG = {
-  breach:  { cls: 'breach', label: 'ALERT REGION' },
-  outside: { cls: 'warn',   label: 'OUTSIDE' },
-  inside:  { cls: 'ok',     label: 'INSIDE' },
-  unknown: { cls: 'muted',  label: 'UNZONED' },
-};
-
-/* Counted outside classes, e.g. "Outside-person-3-object-2" */
-const COUNTED_RE = /^outside-person-(\d+)-object-(\d+)$/;
-
-function normBadge(b) {
-  return String(b || '').trim().toLowerCase().replace(/_/g, '-').replace('boundary', 'boundry');
-}
-function countsOf(badge) {
-  const m = COUNTED_RE.exec(normBadge(badge));
-  return m ? { persons: +m[1], objects: +m[2] } : null;
-}
-
-/* What rule applies to this class, in words */
-function ruleTextFor(zone, badge) {
-  if (zone === 'breach') return 'instant';
-  if (!perimeterRules) return '—';
-  const k = normBadge(badge);
-  const rules = perimeterRules.dwell_rules || {};
-  if (Object.prototype.hasOwnProperty.call(rules, k)) return `${rules[k]} min dwell`;
-  // A counted class inherits the outside-person rule, matching the backend.
-  if (COUNTED_RE.test(k) && rules['outside-person']) return `${rules['outside-person']} min dwell`;
-  return 'by alert rules';
-}
-
-async function refreshAll(resetPage = false) {
+async function refreshAll() {
   try {
-    if (resetPage) logPage = 0;
-    if (!perimeterRules) perimeterRules = await getPerimeterRules();
-
-    const [summary, stats] = await Promise.all([
-      getDetectionsSummary(filters),
-      getStats(),
-    ]);
+    const [summary, stats] = await Promise.all([getDetectionsSummary(filters), getStats()]);
     cachedSummary = summary;
     cachedStats = stats;
-
-    const total = summary.total || 0;
-    lastPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
-    if (logPage > lastPage) logPage = lastPage;
-
-    cachedDetections = await getDetections({
-      ...filters, limit: PAGE_SIZE, offset: logPage * PAGE_SIZE,
-    });
-
-    renderLogTable();
-    renderPager(total);
     renderCharts();
   } catch (e) {
     console.error('refresh failed:', e);
   }
 }
-
-/* Jump to a page — clamped, and only refetches the table slice */
-async function gotoPage(n) {
-  const target = Math.max(0, Math.min(n, lastPage));
-  if (target === logPage) return;
-  logPage = target;
-  try {
-    cachedDetections = await getDetections({
-      ...filters, limit: PAGE_SIZE, offset: logPage * PAGE_SIZE,
-    });
-    renderLogTable();
-    renderPager(cachedSummary ? cachedSummary.total : 0);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  } catch (e) {
-    console.error('page load failed:', e);
-  }
-}
-window.gotoPage = gotoPage;
-
-function renderPager(total) {
-  const pager = document.getElementById('log-pager');
-  if (!pager) return;
-  pager.style.display = '';
-  pager.innerHTML = waPagerHtml(logPage, total, PAGE_SIZE, 'gotoPage');   // the Workplace Analytics pager
-}
-
-function initFilters() {
-  // Populate badge + camera dropdowns from /api/stats (uses today's stats — could fetch full list)
-  // For now, derive from current detections + stats
-  populateDropdowns();
-
-  document.getElementById('filter-search').addEventListener('input', e => {
-    filters.search = e.target.value; refreshAll(true);
-  });
-  document.getElementById('filter-date').addEventListener('change', e => {
-    filters.date = e.target.value;
-    if (e.target.value) document.getElementById('filter-month').value = '';
-    filters.month = document.getElementById('filter-month').value;
-    refreshAll(true);
-  });
-  document.getElementById('filter-month').addEventListener('change', e => {
-    filters.month = e.target.value;
-    if (e.target.value) document.getElementById('filter-date').value = '';
-    filters.date = document.getElementById('filter-date').value;
-    refreshAll(true);
-  });
-  document.getElementById('filter-badge').addEventListener('change', e => {
-    filters.badge = e.target.value; refreshAll(true);
-  });
-  document.getElementById('filter-camera').addEventListener('change', e => {
-    filters.camera = e.target.value; refreshAll(true);
-  });
-  document.getElementById('filter-zone').addEventListener('change', e => {
-    filters.zone = e.target.value; refreshAll(true);
-  });
-  document.getElementById('export-btn').addEventListener('click', () => {
-    exportDetectionsCSV(filters);
-  });
-  // the CSV download needs the "Download logs" permission
-  getMe().then(me => { if (!canSee(me, 'export')) document.getElementById('export-btn').hidden = true; }).catch(() => { });
-}
-
-async function populateDropdowns() {
-  // Month dropdown — current + 5 prior months
-  const monthSel = document.getElementById('filter-month');
-  if (monthSel.options.length <= 1) {
-    const months = [];
-    for (let i = 0; i < 6; i++) {
-      const d = new Date(); d.setMonth(d.getMonth() - i);
-      const v = d.toISOString().slice(0, 7);
-      const l = `${d.toLocaleString('default', { month: 'long' })} ${d.getFullYear()}`;
-      months.push({ v, l });
-    }
-    monthSel.innerHTML = `<option value="">Any month</option>` +
-      months.map(m => `<option value="${m.v}">${m.l}</option>`).join('');
-  }
-
-  // Badge dropdown — full list from /api/badges (classes.txt)
-  const badgeSel = document.getElementById('filter-badge');
-  if (badgeSel.options.length <= 1) {
-    try {
-      const b = await getBadges();
-      badgeSel.innerHTML = `<option value="">All classes</option>` +
-        (b.badges || []).map(x => `<option value="${escapeHtml(x.badge)}">${escapeHtml(x.badge)}</option>`).join('');
-    } catch (e) { console.error('badges fetch failed:', e); }
-  }
-
-  // Camera dropdown — populated from stats (today's cameras)
-  const camSel = document.getElementById('filter-camera');
-  if (camSel.options.length <= 1 && cachedStats && cachedStats.by_camera.length) {
-    camSel.innerHTML = `<option value="">All cameras</option>` +
-      cachedStats.by_camera.map(([c]) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
-  }
-}
-
-function renderLogTable() {
-  const tbody = document.getElementById('log-body');
-  const total = cachedSummary ? cachedSummary.total : cachedDetections.length;
-  document.getElementById('log-meta').textContent =
-    `${total} detection${total === 1 ? '' : 's'} · ${PAGE_SIZE} per page`;
-  if (cachedDetections.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--text-dim);">no detections match filters</td></tr>`;
-    return;
-  }
-  tbody.innerHTML = cachedDetections.map(d => {
-    const ts = new Date(d.timestamp.endsWith('Z') ? d.timestamp : d.timestamp + 'Z');
-    const zone = d.zone || 'unknown';
-    const zt = ZONE_TAG[zone] || ZONE_TAG.unknown;
-    return `
-      <tr class="clickable ${zone === 'breach' ? 'alert-row' : ''}" onclick='showLog(${JSON.stringify(d).replace(/'/g, "&#39;")})'>
-        <td>${snapshotThumb(d)}</td>
-        <td class="mono">${fmtTime(ts)} ${ts.toDateString() !== new Date().toDateString() ? '<span style="color:var(--text-dim)">· ' + fmtDate(ts) + '</span>' : ''}</td>
-        <td class="mono"><b>${escapeHtml(d.badge)}</b>${(() => {
-          const c = d.counts || countsOf(d.badge);
-          return c ? `<span class="count-chip">👤 ${c.persons} · 📦 ${c.objects}</span>` : '';
-        })()}</td>
-        <td><span class="zone-tag ${zt.cls}">${zt.label}</span></td>
-      </tr>
-    `;
-  }).join('');
-  populateDropdowns();
-}
-
-/* The real archived frame — the same image the row's popup shows.
-   Falls back to a marker when the file was cleaned up or never archived. */
-function snapshotThumb(d) {
-  if (!d.has_image || !d.filename) {
-    return `<div class="thumb"><span class="thumb-none">⊘</span></div>`;
-  }
-  return `<div class="thumb"><img src="/images/${encodeURIComponent(d.filename)}"
-      alt="${escapeHtml(d.badge)}" loading="lazy"
-      onerror="this.parentNode.innerHTML='<span class=&quot;thumb-none&quot;>⊘</span>'"></div>`;
-}
-
-function showLog(d) {
-  const zone = d.zone || 'unknown';
-  openModal({
-    title: d.badge,
-    sub: `${d.zone_label || zone} · ${d.camera} · ${fmtTime(new Date(d.timestamp))} · ${ruleTextFor(zone, d.badge)}` +
-         (() => { const c = d.counts || countsOf(d.badge); return c ? ` · ${c.persons} person${c.persons === 1 ? '' : 's'} · ${c.objects} object${c.objects === 1 ? '' : 's'}` : ''; })(),
-    filename: d.filename,
-    hasImage: d.has_image,
-  });
-}
-window.showLog = showLog;
 
 function renderCharts() {
   if (!cachedStats) return;
@@ -348,7 +146,6 @@ function alertStackSVG(breach, warn) {
 
 document.addEventListener('DOMContentLoaded', async () => {
   bootstrap('logs');
-  initFilters();
   await refreshAll();
-  setInterval(refreshAll, 10000);   // refresh log every 10s
+  setInterval(() => { if (!document.hidden) refreshAll(); }, 60000);   // the charts: once a minute
 });

@@ -6,6 +6,7 @@
 const $ = (id) => document.getElementById(id);
 const H = { d: null, picTick: 0, kind: '' };          // kind: the Today's-alerts filter ('' = all)
 const hlPager = pager('hl-pager', () => load(false), 10);   // Today's alerts: 10 a page (5 on a phone), from the server
+const OPEN_LOG = 'logs.html?range=month&status=open';   // the alert log (Logs & Charts), open alerts of the last 30 days
 const KINDS = [
   { key: 'throw', title: 'Throws over the wall', icon: 'alert-triangle' },
   { key: 'unattended', title: 'Unattended objects', icon: 'package' },
@@ -25,7 +26,7 @@ function renderNow(d) {
   if (!d.open) {
     el.className = 'card home-now quiet';
     el.innerHTML = `<div class="hn-quiet"><span class="hn-dot"></span><div><div class="hn-big">All quiet</div>
-      <div class="hn-sub">No open main alert.${d.minor_open ? ` ${d.minor_open} minor alert${d.minor_open > 1 ? 's' : ''} on the <a href="alerts.html">Alerts</a> page.` : ''}</div></div></div>`;
+      <div class="hn-sub">No open main alert.${d.minor_open ? ` ${d.minor_open} minor alert${d.minor_open > 1 ? 's' : ''} open${can('logs') ? ` — see the <a href="${OPEN_LOG}">alert log</a>` : ''}.` : ''}</div></div></div>`;
     return;
   }
   el.className = 'card home-now alarm';
@@ -38,7 +39,7 @@ function renderNow(d) {
         <div class="hn-meta">${escapeHtml(a.camera)} · ${when(a.triggered_at)}</div></div>
       ${ack ? `<button class="btn primary" data-ack="${a.id}">✓ Acknowledge</button>` : ''}
     </div>`).join('')}</div>
-    ${d.open > d.alerts.length ? `<div class="hn-more"><a href="alerts.html">See all ${d.open} open alerts →</a></div>` : ''}`;
+    ${d.open > d.alerts.length && can('logs') ? `<div class="hn-more"><a href="${OPEN_LOG}">See all ${d.open} open alerts →</a></div>` : ''}`;
 }
 
 function renderToday(d) {

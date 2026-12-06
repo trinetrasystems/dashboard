@@ -21,74 +21,31 @@
       <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open menu" data-icon="menu"></button>
       <div class="page-title-wrap">
         <h1 class="page-title">Alerts</h1>
-        <div class="page-sub">What happened, and what you want to be alerted about</div>
+        <div class="page-sub">Choose what you want to be alerted about</div>
       </div>
       <div class="head-controls">
-        <label class="date-pill" id="date-pill" title="Pick a day">
-          <span data-icon="calendar"></span>
-          <span id="date-label">Today</span>
-          <span data-icon="chevron-down" class="dim"></span>
-          <input type="date" id="date-input" aria-label="Pick a day">
-        </label>
-        <div class="seg" id="range-seg" role="tablist">
-          <button data-range="today" class="active">Today</button>
-          <button data-range="week" title="Last 7 days">Week</button>
-          <button data-range="month" title="Last 30 days">Month</button>
-          <button data-range="custom">Custom</button>
-        </div>
         <button class="icon-btn" id="theme-btn" aria-label="Toggle theme" data-icon="moon"></button>
-      </div>
-      <div class="popover" id="custom-pop" hidden>
-        <div class="pop-row">
-          <label>From <input type="date" id="custom-from"></label>
-          <label>To <input type="date" id="custom-to"></label>
-        </div>
-        <div class="pop-actions">
-          <button class="btn ghost" id="custom-cancel">Cancel</button>
-          <button class="btn primary" id="custom-apply">Apply</button>
-        </div>
       </div>
     </header>
 
-    <div class="seg tab-seg" id="al-tabs">
-      <button data-tab="history" class="active"><span data-icon="bell"></span>Alerts</button>
-      <button data-tab="rules"><span data-icon="settings"></span>Alert settings</button>
-      <button data-tab="speaker" data-need="alert_rules"><span data-icon="speaker"></span>Speaker</button>
+    <!-- (6 Dec 2026, the user) the alert log moved to Logs & Charts; the Speaker tab is for the Trinetra team only -->
+    <div class="seg tab-seg" id="al-tabs" hidden>
+      <button data-tab="rules" class="active"><span data-icon="settings"></span>Alert settings</button>
+      <button data-tab="speaker"><span data-icon="speaker"></span>Speaker <span class="tag dept">Trinetra team</span></button>
     </div>
 
-    <!-- ═══ the alerts ═══ -->
-    <section class="card" id="tab-history">
-      <div class="card-head wrap">
-        <h2 class="card-title">Alerts <span class="count-pill" id="al-count">0</span></h2>
-        <div class="head-controls">
-          <div class="seg small" id="sev-filter"><button data-sev="" class="active">All</button><button data-sev="critical">Main</button><button data-sev="warning">Minor</button></div>
-          <div class="seg small" id="status-filter"><button data-status="" class="active">All</button><button data-status="open">Open</button><button data-status="acked">Acknowledged</button><button data-status="false_alarm">False alarms <span class="count-pill sm" id="fa-count">0</span></button></div>
-          <label class="select-pill compact"><span data-icon="video"></span><select id="cam-filter" aria-label="Camera"><option value="">All cameras</option></select></label>
-          <button class="btn" id="ack-all" data-need="manage_alerts"><span data-icon="check"></span>Acknowledge all open</button>
-        </div>
+    <!-- ═══ alert settings: each built-in alert as a card (on / off, when, last alert); custom rules (team) below ═══ -->
+    <section id="tab-rules">
+      <div class="as-summary card" id="as-summary"><div class="empty">loading…</div></div>
+      <div class="as-group">
+        <h2 class="as-group-title"><span class="as-dot loud"></span>Loud alerts <small>siren on the screen + flashing red bar</small></h2>
+        <div class="as-grid" id="as-main"><div class="empty">loading…</div></div>
       </div>
-      <div class="table-wrap">
-        <table class="details alerts-hist">
-          <thead><tr><th>Time</th><th>Alert</th><th>What happened</th><th>Camera · region</th><th>Snapshot</th><th>Status</th></tr></thead>
-          <tbody id="al-body"><tr><td colspan="6" class="empty">loading…</td></tr></tbody>
-        </table>
+      <div class="as-group">
+        <h2 class="as-group-title"><span class="as-dot quiet"></span>Quiet alerts <small>only listed in the alert log, no sound</small></h2>
+        <div class="as-grid" id="as-minor"></div>
       </div>
-      <div class="pager" id="al-pager"></div>
-    </section>
-
-    <!-- ═══ alert settings: the built-in alerts as simple switches; custom rules (Trinetra team) below ═══ -->
-    <section id="tab-rules" hidden>
-      <div class="card as-card">
-        <div class="card-head wrap"><h2 class="card-title">Main alerts</h2>
-          <div class="head-controls"><span class="card-hint">Loud: siren on this screen, flashing bar and the speaker. Changes apply at once.</span></div></div>
-        <div class="as-list" id="as-main"><div class="empty">loading…</div></div>
-      </div>
-      <div class="card as-card" style="margin-top:16px">
-        <div class="card-head wrap"><h2 class="card-title">Minor alerts</h2>
-          <div class="head-controls"><span class="card-hint">Quiet: only listed on the Alerts tab, no sound.</span></div></div>
-        <div class="as-list" id="as-minor"></div>
-      </div>
-      <div class="card" id="rules-custom" style="margin-top:16px" hidden>
+      <div class="card" id="rules-custom" style="margin-top:22px" hidden>
         <div class="card-head wrap">
           <h2 class="card-title">Custom rules <span class="count-pill" id="rule-count">0</span> <span class="tag dept">Trinetra team</span></h2>
           <div class="head-controls">
@@ -191,32 +148,6 @@
       <button type="button" class="btn ghost" id="rule-cancel">Cancel</button>
       <button type="submit" class="btn primary" id="rule-save">Save rule</button></div>
   </form>
-</div>
-
-<!-- ─── false alarm ─── -->
-<div class="modal-backdrop" id="fa-modal" hidden>
-  <form class="modal form" id="fa-form" autocomplete="off">
-    <div class="card-head"><h2 class="card-title">Mark as a false alarm</h2>
-      <button type="button" class="icon-btn" id="fa-close" aria-label="Close" data-icon="x"></button></div>
-    <div class="snap-sub" id="fa-sub"></div>
-    <div class="rule-preview" id="fa-learn"></div>
-    <label>Why (optional) <input name="note" maxlength="200" placeholder="e.g. a bird · a shadow · our own staff"></label>
-    <div class="pop-actions">
-      <span class="spacer"></span>
-      <button type="button" class="btn ghost" id="fa-cancel">Cancel</button>
-      <button type="submit" class="btn primary" id="fa-save">Mark as false alarm</button>
-    </div>
-  </form>
-</div>
-
-<!-- ─── snapshot ─── -->
-<div class="modal-backdrop" id="snap-modal" hidden>
-  <div class="modal wide snap-modal">
-    <div class="card-head"><h2 class="card-title" id="snap-title">Snapshot</h2>
-      <button type="button" class="icon-btn" id="snap-close" aria-label="Close" data-icon="x"></button></div>
-    <div class="snap-sub" id="snap-sub"></div>
-    <img id="snap-img" alt="Alert snapshot">
-  </div>
 </div>
 
 <div class="toast" id="toast" hidden></div>
