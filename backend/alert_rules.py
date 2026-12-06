@@ -60,6 +60,9 @@ SPECIAL_REGIONS = {"*alert": "on the perimeter line", "*outside": "outside the p
 THROW_FAMILY = ("*thrown", "*thrower", "*landed")
 THROWN_PICTURE = re.compile(r"_thrown-object_\d{8}-\d{6}-\d{3}\.jpg$")        # the pipeline's throw picture (its name)
 FUSE_S = 60                                          # seconds: throw alerts of one camera this close are one alert
+NEW_THROW_S = 10                                     # (6 Dec 2026) …but a new THROW this long after the last alert is
+# a new alert: the user's recording 20261206-114552 — a second real throw 36 s after the first was folded into it and
+# never shown. A landing still upgrades its throw within FUSE_S; a throw seen again within NEW_THROW_S adds nothing.
 SEV_RANK = {"warning": 1, "critical": 2}
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 CLASS_META = {                                       # file-name class → observation (images without a description)
@@ -595,6 +598,13 @@ class Engine:
                             "AND rule_id IS NOT NULL ORDER BY id DESC LIMIT 1", (camera, since)).fetchone()
         if not prev:
             return self._store(conn, rule, camera, image, hit, start, dur, msg)
+        if rule["region"] in ("*thrown", "*thrower"):
+            try:
+                gap = (datetime.utcnow() - datetime.fromisoformat(prev["triggered_at"])).total_seconds()
+            except (TypeError, ValueError):
+                gap = 0
+            if gap >= NEW_THROW_S:                       # another throw, not the same one seen again
+                return self._store(conn, rule, camera, image, hit, start, dur, msg)
         if SEV_RANK.get(rule["severity"], 0) <= SEV_RANK.get(prev["severity"], 0) and not (
                 rule["region"] == "*landed" and prev["kind"] == "throw"):
             return None                                  # already alerted as strongly

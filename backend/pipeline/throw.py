@@ -45,7 +45,20 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
             "x_degree": 2, "dirs": ("in", "out"), "var_init": 0, "clutter_frac": 0.5, "stall_px": 0.5, "max_stalls": 0,
             "max_spots": 60, "max_tracks": 120, "min_path_px": 40, "stationary_after": 8, "crop_px": 96, "keep_frames": 16,
             "vehicle_ioa": 0.2, "vehicle_margin": 0.25, "min_cross_deg": 20.0, "min_across_px": 40,
-            "launch_back_frames": 4, "launch_min_points": 8, "deep_across_px": 120, "parked_s": 3.0, "parked_iou": 0.7}
+            "launch_back_frames": 4, "launch_min_points": 8, "deep_across_px": 120, "parked_s": 3.0, "parked_iou": 0.7,
+            "short_points": 4, "short_max_step_ratio": 1.6,
+            "one_side_deep_px": 120, "one_side_min_points": 3, "one_side_min_speed": 25.0}
+# one_side_* (6 Dec 2026, the user's recording 20261206-114552: a real throw IN over the main gate was seen on one side
+# of the line only once — no contrast against the sunny road — and dropped as "on_the_line"): a track seen ONCE on one
+# side still crossed when, on the other side, it has one_side_min_points points reaching one_side_deep_px from the
+# crossing, moves at one_side_min_speed px / frame or more and has no reversal at all (grass at the wall foot jitters a
+# few px, never 120). one_side_deep_px 0 = off (as before).
+# short_points / short_max_step_ratio (6 Dec 2026, the user's recording 20261206-112714: a real throw OUT over the right
+# pillar was in view 5 frames; the live pipeline runs the gate camera at ~18 of its 20 fps, so it had 4 points and was
+# never looked at): a track of short_points (< min_fit_points) points is judged too, but only when it is very clean —
+# exactly over the line (min_side_points on each side), no reversal at all, even steps (largest / smallest step <=
+# short_max_step_ratio) — and it is marked "short": strong_throw then wants it fast, big and long (STRONG short_*).
+# short_points 0 = off (as before).
 # parked_s / parked_iou (6 Dec 2026, the user's throw-test recording 20261206-111851: a real throw over the closed main
 # gate was lost because half its path passed in front of the motorbike PARKED behind the gate — its box dropped the
 # spots): only MOVING vehicles drop spots (vehicle_ioa). A vehicle box that overlaps (IoU >= parked_iou) a vehicle box of
@@ -219,10 +232,23 @@ def _path_shape(pts, line, outside, c, areas=None):
     tol = c["max_fit_rms_px"]
     if areas:
         tol = max(tol, c["fit_rms_per_size"] * math.sqrt(sorted(areas)[len(areas) // 2]))
+    # (6 Dec 2026, the user's recording 20261206-114552, the throw IN at 11:47:05) a track that stands still only at its
+    # END is an object that came to rest (landed, or its last spot was a still one): judge the flight before it — a
+    # stall in the middle still makes it "stalled" (flickering grass)
+    end = 0
+    while len(pts) > 2 and pts[-1][0] - pts[-2][0] == 1 and \
+            math.hypot(pts[-1][1] - pts[-2][1], pts[-1][2] - pts[-2][2]) < c["stall_px"]:
+        pts, end = pts[:-1], end + 1
+        if areas:
+            areas = areas[:-1]
     n = len(pts)
     m = {"points": n}
+    if end:
+        m["end_stalls"] = end
     if n < max(c["min_track_points"], c["min_fit_points"]):
-        return False, "too_short", m
+        if not (c.get("short_points") and n >= max(c["short_points"], c["min_track_points"])):
+            return False, "too_short", m
+        m["short"] = True                                        # (6 Dec 2026) judged, but strictly: see short_points
     zone = {"line": line, "outside": outside}
     sides = [Z.is_outside((x, y), zone) for _f, x, y in pts]
     cross, d = crossing(sides, tuple(c["dirs"]))
@@ -240,9 +266,16 @@ def _path_shape(pts, line, outside, c, areas=None):
         m["crossing_xy"] = [round((pts[cross - 1][1] + pts[cross][1]) / 2), round((pts[cross - 1][2] + pts[cross][2]) / 2)]
         # really over the line: seen on both sides, not one spot jittering on the line (grass at the wall foot)
         before = sides[cross - 1]
-        if sum(1 for s in sides[:cross] if s == before) < c["min_side_points"] or \
-                sum(1 for s in sides[cross:] if s != before) < c["min_side_points"]:
-            return False, "on_the_line", m
+        nb = sum(1 for s in sides[:cross] if s == before)
+        na = sum(1 for s in sides[cross:] if s != before)
+        if nb < c["min_side_points"] or na < c["min_side_points"]:
+            cx0, cy0 = m["crossing_xy"]
+            deep = lambda part: max([math.hypot(x - cx0, y - cy0) for _f, x, y in part] or [0])
+            if not (c.get("one_side_deep_px") and min(nb, na) >= 1 and
+                    ((nb >= c["one_side_min_points"] and deep(pts[:cross]) >= c["one_side_deep_px"]) or
+                     (na >= c["one_side_min_points"] and deep(pts[cross:]) >= c["one_side_deep_px"]))):
+                return False, "on_the_line", m
+            m["one_side"] = True                                 # (6 Dec 2026) judged strictly: see one_side_deep_px
     steps = [math.hypot(pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]) / max(1, pts[i][0] - pts[i - 1][0])
              for i in range(1, n)]
     # a thrown object moves on EVERY frame: a track standing still from one frame to the next is a flickering spot
@@ -288,6 +321,11 @@ def _path_shape(pts, line, outside, c, areas=None):
                 break
     if m["x_flips"] > 0 or m["y_flips"] > 1:
         return False, "zigzag", m
+    if m.get("one_side") and (m["y_flips"] > 0 or speed < c["one_side_min_speed"]):
+        return False, "on_the_line", m
+    if m.get("short"):                                           # a short track: no reversal at all, even steps
+        if m["y_flips"] > 0 or min(steps) <= 0 or max(steps) / min(steps) > c["short_max_step_ratio"]:
+            return False, "short_rough", m
     cx, rx = _fit(fr, xs, c["x_degree"])
     cy2, ry2 = _fit(fr, ys, 2)
     cy1, ry1 = _fit(fr, ys, 1)
@@ -641,15 +679,31 @@ class ThrowDetector:
 # sliding sideways at road height (shadow, headlight, vehicle edge) crosses such a line square, a thrown object goes up /
 # down. The live pipeline alerts only strong throws; the weak ones are logged (events.jsonl "weak") for review.
 STRONG = {"min_speed": 30.0, "min_area": 40, "max_rms": 3.5, "min_path": 130, "parabola": True,
-          "steep_deg": 65.0, "steep_min_rise": 40}
+          "steep_deg": 65.0, "steep_min_rise": 40,
+          "long_points": 10, "long_min_speed": 25.0, "long_max_rms": 2.0,
+          "short_min_speed": 35.0, "short_min_area": 60, "short_min_path": 100}
+# long_* (6 Dec 2026, the user's recording 20261206-112714: a real throw IN over the right gate, 17 points, a clean arc
+# (fit 1.57 px), measured 28.7 px/frame live → "weak_slow"): a LONG clean arc (>= long_points points, parabola, fit <=
+# long_max_rms) is strong from long_min_speed. Every slow false track of 6 Dec was 12–25 px/frame and short or rough.
+# short_* (6 Dec 2026, see throw.DEFAULTS short_points): a 4-point track is strong only when fast, big and long.
 
 
 def strong_throw(ev, seg=None, cfg=None):
     """ev = a decided throw (ThrowDetector), seg = ((x, y), (x, y)) the perimeter segment it crossed, in the track's
     pixels → None (strong: may alert) or the reason it is weak"""
     c = {**STRONG, **(cfg or {})}
-    if ev.get("speed_px_f", 0) < c["min_speed"]:
+    long_clean = (ev.get("points", 0) >= c["long_points"] and ev.get("curve") == "parabola"
+                  and ev.get("fit_rms", 99) <= c["long_max_rms"])
+    if ev.get("speed_px_f", 0) < (c["long_min_speed"] if long_clean else c["min_speed"]):
         return "weak_slow"
+    if ev.get("short"):
+        if ev.get("speed_px_f", 0) < c["short_min_speed"]:
+            return "weak_slow"
+        if ev.get("area_px", 0) < c["short_min_area"]:
+            return "weak_small"
+        if ev.get("path_px", 0) < c["short_min_path"]:
+            return "weak_short"
+        c = {**c, "min_path": c["short_min_path"]}
     if ev.get("area_px", 0) < c["min_area"]:
         return "weak_small"
     if ev.get("fit_rms", 99) > c["max_rms"]:
