@@ -2403,7 +2403,8 @@ def api_alerts_live():
 MAIN_KEYS = ("throw", "unattended", "parked", "loiter", "climb")
 # (6 Dec 2026, the user) the Live page leaves Unattended objects out for now (counts + today's list); the detection,
 # the rule and its alerts are unchanged. Empty this to show it on the Live page again.
-LIVE_HIDDEN = ("unattended",)
+# (6 Dec 2026, the user) climbing is left out too (not accurate yet; its rule is switched off).
+LIVE_HIDDEN = ("unattended", "climb")
 
 
 @app.get("/api/home")

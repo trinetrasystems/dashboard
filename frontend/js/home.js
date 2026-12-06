@@ -14,7 +14,9 @@ const KINDS = [
   // { key: 'unattended', title: 'Unattended objects', icon: 'package' },
   { key: 'parked', title: 'Unattended vehicles', icon: 'car' },
   { key: 'loiter', title: 'Loitering near the wall', icon: 'user' },
-  { key: 'climb', title: 'Climbing over the wall', icon: 'shield' },
+  // (6 Dec 2026, the user: not accurate yet) 'climb' (Climbing over the wall) is not shown on the Live page for now and its
+  // rule is switched off; put this line back to show it again:
+  // { key: 'climb', title: 'Climbing over the wall', icon: 'shield' },
 ];
 
 function when(iso) {
