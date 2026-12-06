@@ -2361,18 +2361,29 @@ MAIN_KEYS = ("throw", "unattended", "parked", "loiter", "climb")
 
 
 @app.get("/api/home")
-def api_home():
-    """the Live page in one call: open main alerts (newest 6), today's main alerts by kind, open minor alerts, cameras"""
+def api_home(kind: str = "", n: int = 20):
+    """the Live page in one call: open main alerts (newest 6), today's main alerts by kind, open minor alerts, cameras;
+    and (6 Dec 2026, the user) today's main alerts newest first — all kinds mixed, or one kind (`kind`, a MAIN_KEYS
+    name: the Live page's filter) — the newest `n` of them"""
     since = _utc_bounds(datetime.now().date())[0]
+    n = max(1, min(int(n or 20), 500))
     conn = db()
     try:
-        keys = {r["id"]: alert_rules.rule_key(dict(r)) for r in conn.execute("SELECT id, region, type, target FROM alert_rules")}
+        keys = {}
+        for r in conn.execute("SELECT id, region, type, target FROM alert_rules"):
+            k = alert_rules.rule_key(dict(r))
+            keys[r["id"]] = {"landed": "throw", "unattended_near": "unattended"}.get(k, k)
         today = {k: 0 for k in MAIN_KEYS}
-        for rid, n in conn.execute(f"SELECT rule_id, COUNT(*) FROM alerts WHERE triggered_at>=? AND {_SEV}='critical' GROUP BY rule_id", (since,)):
+        for rid, c in conn.execute(f"SELECT rule_id, COUNT(*) FROM alerts WHERE triggered_at>=? AND {_SEV}='critical' GROUP BY rule_id", (since,)):
             k = keys.get(rid)
-            k = {"landed": "throw", "unattended_near": "unattended"}.get(k, k)
             if k in today:
-                today[k] += n
+                today[k] += c
+        want = [rid for rid, k in keys.items() if (k == kind if kind in MAIN_KEYS else k in MAIN_KEYS)]
+        qs = ",".join("?" * len(want)) or "NULL"
+        list_rows = conn.execute(f"SELECT * FROM alerts WHERE triggered_at>=? AND {_SEV}='critical' AND rule_id IN ({qs}) "
+                                 f"ORDER BY triggered_at DESC, id DESC LIMIT ?", (since, *want, n)).fetchall()
+        list_total = conn.execute(f"SELECT COUNT(*) FROM alerts WHERE triggered_at>=? AND {_SEV}='critical' AND rule_id IN ({qs})",
+                                  (since, *want)).fetchone()[0]
         rows = conn.execute(f"SELECT * FROM alerts WHERE acknowledged=0 AND {_SEV}='critical' ORDER BY id DESC LIMIT 6").fetchall()
         n_open = conn.execute(f"SELECT COUNT(*) FROM alerts WHERE acknowledged=0 AND {_SEV}='critical'").fetchone()[0]
         minor = conn.execute(f"SELECT COUNT(*) FROM alerts WHERE acknowledged=0 AND {_SEV}!='critical'").fetchone()[0]
@@ -2385,7 +2396,9 @@ def api_home():
              "picture": (ds_control.SNAPS / f"{c['name']}.clean.jpg").is_file() and online.get(c["name"], False)}
             for c in ds_control.load_config()["streams"] if c.get("enabled")]
     return {"open": n_open, "alerts": [_alert_out(r, archive) for r in rows], "today": today, "minor_open": minor,
-            "running": bool(state), "cameras": cams}
+            "running": bool(state), "cameras": cams,
+            "list": [{**_alert_out(r, archive), "key": keys.get(r["rule_id"])} for r in list_rows],
+            "list_kind": kind if kind in MAIN_KEYS else "", "list_total": list_total}
 
 
 @app.get("/api/cameras/{cam}/picture")

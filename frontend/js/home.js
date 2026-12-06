@@ -4,7 +4,7 @@
  * pictures every 10 s — only while the page is shown (28 Nov 2026: simple and light for many cameras).
  * ──────────────────────────────────────────────────────────────────────────── */
 const $ = (id) => document.getElementById(id);
-const H = { d: null, picTick: 0 };
+const H = { d: null, picTick: 0, kind: '', n: 20 };   // kind: the Today's-alerts filter ('' = all), n: rows shown
 const KINDS = [
   { key: 'throw', title: 'Throws over the wall', icon: 'alert-triangle' },
   { key: 'unattended', title: 'Unattended objects', icon: 'package' },
@@ -41,8 +41,42 @@ function renderNow(d) {
 }
 
 function renderToday(d) {
-  $('home-today').innerHTML = KINDS.map(k => `<a class="card ht-item${d.today[k.key] ? ' hot' : ''}" href="alerts.html">
-      <div class="ht-n">${d.today[k.key] || 0}</div><div class="ht-t">${k.title}</div><div class="ht-s">today</div></a>`).join('');
+  // (6 Dec 2026, the user) a count shows that kind's alerts in the list below (click again: all)
+  $('home-today').innerHTML = KINDS.map(k => `<button type="button" class="card ht-item${d.today[k.key] ? ' hot' : ''}${H.kind === k.key ? ' sel' : ''}"
+      data-kind="${k.key}" aria-pressed="${H.kind === k.key}" title="Show these alerts below">
+      <div class="ht-n">${d.today[k.key] || 0}</div><div class="ht-t">${k.title}</div><div class="ht-s">today${H.kind === k.key ? ' · shown below' : ''}</div></button>`).join('');
+}
+
+function status(a) {
+  return a.false_alarm ? '<span class="tag">False alarm</span>' : a.acked ? '<span class="tag on_desk">Acknowledged</span>'
+    : '<span class="tag bad">Open</span>';
+}
+
+function renderList(d) {                             // today's main alerts, newest first: all mixed or one kind
+  const total = KINDS.reduce((s, k) => s + (d.today[k.key] || 0), 0), ack = can('manage_alerts');
+  $('hl-filters').innerHTML = [{ key: '', title: 'All alerts', n: total }, ...KINDS.map(k => ({ ...k, n: d.today[k.key] || 0 }))]
+    .map(k => `<button type="button" class="hl-chip${H.kind === k.key ? ' on' : ''}" data-kind="${k.key}" role="tab" aria-selected="${H.kind === k.key}">
+      ${escapeHtml(k.title)} <b>${k.n}</b></button>`).join('');
+  const kt = (KINDS.find(k => k.key === H.kind) || {}).title;
+  $('hl-hint').textContent = `${kt || 'All kinds'} · newest first`;
+  const L = d.list || [];
+  $('hl-rows').innerHTML = L.length ? L.map(a => `<div class="hl-row${a.acked || a.false_alarm ? '' : ' open'}"${a.has_image ? ` data-pic="${escapeHtml(a.image)}" data-title="${escapeHtml(a.rule_name)}" data-sub="${escapeHtml(`${a.message || ''} · ${a.camera}`)}"` : ''}>
+      ${a.has_image ? `<div class="hl-pic"><img src="/images/${encodeURIComponent(a.image)}" alt="" loading="lazy"></div>` : '<div class="hl-pic none">no picture</div>'}
+      <div class="hl-text"><div class="hl-title">${escapeHtml(a.rule_name)}</div>
+        <div class="hl-msg">${escapeHtml(a.message || '')}</div>
+        <div class="hl-meta">${escapeHtml(a.camera)} · ${when(a.triggered_at)}</div></div>
+      <div class="hl-side">${status(a)}${ack && !a.acked && !a.false_alarm ? `<button class="btn primary" data-ack="${a.id}">✓ Acknowledge</button>` : ''}</div>
+    </div>`).join('') : `<div class="empty">No ${kt ? escapeHtml(kt.toLowerCase()) : 'alerts'} today.</div>`;
+  $('hl-more').innerHTML = d.list_total > L.length
+    ? `<button type="button" class="btn" id="hl-more-btn">Show more (${d.list_total - L.length} older today)</button>` : '';
+}
+
+function pickKind(kind, scroll) {
+  H.kind = H.kind === kind && scroll ? '' : kind;    // a count clicked again: back to all
+  H.n = 20;
+  if (H.d) { renderToday(H.d); }
+  load(false);
+  if (scroll) $('home-list').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function renderCams(d, pics) {
@@ -64,8 +98,10 @@ function renderCams(d, pics) {
 
 async function load(pics) {
   let d;
-  try { d = await apiGet('/api/home'); } catch (_) { return; }
-  H.d = d; renderNow(d); renderToday(d); renderCams(d, pics);
+  const kind = H.kind;
+  try { d = await apiGet(`/api/home?kind=${encodeURIComponent(kind)}&n=${H.n}`); } catch (_) { return; }
+  if (kind !== H.kind) return;                        // the filter changed while this was on its way
+  H.d = d; renderNow(d); renderToday(d); renderList(d); renderCams(d, pics);
 }
 
 async function ackOne(id) {
@@ -85,6 +121,13 @@ onReady(() => {
     if (e.target.closest('#hn-ack-all')) return ackAll();
     const p = e.target.closest('[data-pic]'); if (p) openModal({ title: p.dataset.title, sub: '', filename: p.dataset.pic });
   });
+  $('home-today').addEventListener('click', (e) => { const b = e.target.closest('[data-kind]'); if (b) pickKind(b.dataset.kind, true); });
+  $('hl-filters').addEventListener('click', (e) => { const b = e.target.closest('[data-kind]'); if (b) pickKind(b.dataset.kind, false); });
+  $('hl-rows').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-ack]'); if (a) return ackOne(a.dataset.ack);
+    const r = e.target.closest('[data-pic]'); if (r) openModal({ title: r.dataset.title, sub: r.dataset.sub, filename: r.dataset.pic });
+  });
+  $('hl-more').addEventListener('click', (e) => { if (e.target.closest('#hl-more-btn')) { H.n += 20; load(false); } });
   $('home-cams').addEventListener('click', (e) => {
     const i = e.target.closest('[data-full]'); if (!i) return;
     window.open(i.src, '_blank', 'noopener');

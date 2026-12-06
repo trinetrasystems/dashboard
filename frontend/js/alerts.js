@@ -51,7 +51,8 @@ async function loadHistory() {
   sel.value = d.cameras.includes(cur) ? cur : '';
   const ack = can('manage_alerts'), fa = can('admin');
   $('fa-count').textContent = d.false_alarms || 0;
-  $('al-body').innerHTML = d.items.length ? d.items.map(a => `<tr class="${a.false_alarm ? 'row-fa' : a.acked || a.severity !== 'critical' ? '' : 'row-crit'}">
+  // (6 Dec 2026, the user) a click anywhere on a row opens its picture (buttons in the row keep their own job)
+  $('al-body').innerHTML = d.items.length ? d.items.map(a => `<tr class="${a.false_alarm ? 'row-fa' : a.acked || a.severity !== 'critical' ? '' : 'row-crit'}${a.has_image ? ' row-pic' : ''}"${a.has_image ? ` data-row="${a.id}" title="Click to see the picture"` : ''}>
       <td class="nowrap">${fmtTs(a.triggered_at)}</td>
       <td><div class="who-name">${escapeHtml(a.rule_name)}</div>${sevTag(a.severity)}</td>
       <td>${escapeHtml(a.message)}${a.badge && a.kind !== 'offline' ? `<div class="emp-cell-sub">${escapeHtml(a.badge)}</div>` : ''}</td>
@@ -354,7 +355,9 @@ onReady(() => {
     const a = e.target.closest('[data-ack]'); if (a) return ack(a.dataset.ack);
     const f = e.target.closest('[data-fa]'); if (f) return openFalseAlarm(f.dataset.fa);
     const u = e.target.closest('[data-fa-undo]'); if (u) return undoFalseAlarm(u.dataset.faUndo);
-    const s = e.target.closest('[data-snap]'); if (s) openSnap(s.dataset.snap);
+    const s = e.target.closest('[data-snap]'); if (s) return openSnap(s.dataset.snap);
+    if (e.target.closest('button, a, input, select, textarea, label')) return;
+    const r = e.target.closest('tr[data-row]'); if (r) openSnap(r.dataset.row);
   });
   $('snap-close').addEventListener('click', () => { $('snap-modal').hidden = true; });
   $('fa-form').addEventListener('submit', saveFalseAlarm);

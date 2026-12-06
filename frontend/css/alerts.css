@@ -8,6 +8,9 @@
 .select-pill.compact .ic { width: 16px; height: 16px; }
 .alerts-hist td { vertical-align: top; }
 .alerts-hist tr.row-crit td { background: var(--red-bg); }
+.alerts-hist tr.row-pic { cursor: zoom-in; }
+.alerts-hist tr.row-pic:hover td { background: var(--hover, rgba(99, 102, 241, .08)); }
+.alerts-hist tr.row-crit.row-pic:hover td { background: rgba(239, 68, 68, .22); }
 .alerts-hist tr.row-warn td { background: var(--amber-bg); }
 .tag.warn { background: var(--amber-bg); color: var(--amber-ink); }
 .tag.fa { background: var(--surface-3); color: var(--text-muted); }

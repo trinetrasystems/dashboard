@@ -35,6 +35,14 @@
 <!-- 2 · today: one count per main alert -->
 <section class="home-today" id="home-today"></section>
 
+<!-- 2b · today's alerts, newest first: all mixed, or one kind (click a count above or a filter here) -->
+<section class="card home-list" id="home-list">
+  <div class="card-head"><h2 class="card-title">Today's alerts</h2><span class="card-hint" id="hl-hint"></span></div>
+  <div class="hl-filters" id="hl-filters" role="tablist" aria-label="Show alerts of"></div>
+  <div class="hl-rows" id="hl-rows"><div class="empty">loading…</div></div>
+  <div class="hl-more" id="hl-more"></div>
+</section>
+
 <!-- 3 · the cameras: their latest picture -->
 <section class="card">
   <div class="card-head"><h2 class="card-title">Cameras</h2><span class="card-hint" id="cams-hint"></span></div>
