@@ -553,20 +553,24 @@ document.head.insertAdjacentHTML('beforeend', `<style>
 </style>`);
 
 function beep(critical) {
+  // (6 Dec 2026, the user: "make sound very loud as you can") full-scale square tones at 1.5–2 kHz (where the ear is most
+  // sensitive), a siren of ~3.4 s for a critical alert, 3 loud tones for a warning; the laptop's own volume sets the rest
   if (ALERT_STRIP.muted) return;
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
     ALERT_STRIP.ctx = ALERT_STRIP.ctx || new AC();
     const c = ALERT_STRIP.ctx;
     if (c.state === 'suspended') c.resume();
-    const tones = critical ? [0, 0.28, 0.56, 1.1, 1.38, 1.66] : [0, 0.35];
-    tones.forEach((t, i) => {
-      const o = c.createOscillator(), g = c.createGain();
-      o.type = 'square'; o.frequency.value = critical ? (i % 2 ? 1040 : 880) : 660;
-      g.gain.setValueAtTime(0.0001, c.currentTime + t);
-      g.gain.exponentialRampToValueAtTime(0.25, c.currentTime + t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + t + 0.22);
-      o.connect(g); g.connect(c.destination); o.start(c.currentTime + t); o.stop(c.currentTime + t + 0.25);
+    const step = critical ? 0.3 : 0.4, len = critical ? 0.26 : 0.3;
+    const freqs = critical ? [1500, 2000, 1500, 2000, 1500, 2000, 1500, 2000, 1500, 2000, 1500] : [1200, 1200, 1200];
+    freqs.forEach((f, i) => {
+      const t = c.currentTime + 0.05 + i * step, o = c.createOscillator(), g = c.createGain();
+      o.type = 'square'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.95, t + 0.01);      // full loudness (one tone at a time: no clipping)
+      g.gain.setValueAtTime(0.95, t + len - 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + len + 0.01);
     });
   } catch (_) { /* no audio here */ }
 }
