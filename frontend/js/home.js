@@ -9,7 +9,9 @@ const hlPager = pager('hl-pager', () => load(false), 10);   // Today's alerts: 1
 const OPEN_LOG = 'logs.html?range=month&status=open';   // the alert log (Logs & Charts), open alerts of the last 30 days
 const KINDS = [
   { key: 'throw', title: 'Throws over the wall', icon: 'alert-triangle' },
-  { key: 'unattended', title: 'Unattended objects', icon: 'package' },
+  // (6 Dec 2026, the user) 'unattended' (Unattended objects) is not shown on the Live page for now — the detection,
+  // its rule and its alerts (alert log, red strip) are unchanged; put this line back to show it again:
+  // { key: 'unattended', title: 'Unattended objects', icon: 'package' },
   { key: 'parked', title: 'Unattended vehicles', icon: 'car' },
   { key: 'loiter', title: 'Loitering near the wall', icon: 'user' },
   { key: 'climb', title: 'Climbing over the wall', icon: 'shield' },

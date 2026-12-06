@@ -2401,6 +2401,9 @@ def api_alerts_live():
 
 
 MAIN_KEYS = ("throw", "unattended", "parked", "loiter", "climb")
+# (6 Dec 2026, the user) the Live page leaves Unattended objects out for now (counts + today's list); the detection,
+# the rule and its alerts are unchanged. Empty this to show it on the Live page again.
+LIVE_HIDDEN = ("unattended",)
 
 
 @app.get("/api/home")
@@ -2421,7 +2424,10 @@ def api_home(kind: str = "", n: int = 10, offset: int = 0):
             k = keys.get(rid)
             if k in today:
                 today[k] += c
-        want = [rid for rid, k in keys.items() if (k == kind if kind in MAIN_KEYS else k in MAIN_KEYS)]
+        live = [k for k in MAIN_KEYS if k not in LIVE_HIDDEN]
+        for k in LIVE_HIDDEN:
+            today.pop(k, None)
+        want = [rid for rid, k in keys.items() if (k == kind if kind in live else k in live)]
         qs = ",".join("?" * len(want)) or "NULL"
         list_rows = conn.execute(f"SELECT * FROM alerts WHERE triggered_at>=? AND {_SEV}='critical' AND rule_id IN ({qs}) "
                                  f"ORDER BY triggered_at DESC, id DESC LIMIT ? OFFSET ?", (since, *want, n, offset)).fetchall()
@@ -2441,7 +2447,7 @@ def api_home(kind: str = "", n: int = 10, offset: int = 0):
     return {"open": n_open, "alerts": [_alert_out(r, archive) for r in rows], "today": today, "minor_open": minor,
             "running": bool(state), "cameras": cams,
             "list": [{**_alert_out(r, archive), "key": keys.get(r["rule_id"])} for r in list_rows],
-            "list_kind": kind if kind in MAIN_KEYS else "", "list_total": list_total}
+            "list_kind": kind if kind in live else "", "list_total": list_total}
 
 
 @app.get("/api/cameras/{cam}/picture")
