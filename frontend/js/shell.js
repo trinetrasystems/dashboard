@@ -552,8 +552,8 @@ document.head.insertAdjacentHTML('beforeend', `<style>
   @media (prefers-reduced-motion: reduce) { .alert-strip.crit { animation: none; } }
 </style>`);
 
-// (6 Dec 2026, the user) the alert sound is the user's own "censor beep" (1 kHz) made ONE continuous 5 s beep at full
-// volume (assets/alert.mp3), played once; until it has loaded (or if it cannot be decoded) a 5 s 1 kHz beep instead.
+// (6 Dec 2026, the user) the alert sound is the user's own "censor beep" (1 kHz) made ONE continuous 5 s beep at MAXIMUM
+// loudness (driven to a near-square wave at full scale, assets/alert.mp3), played once; until it has loaded (or if it cannot be decoded) a 5 s 1 kHz beep instead.
 // Served with the page (no internet needed).
 function loadAlertSound(c) {
   if (ALERT_STRIP.buf || ALERT_STRIP.loading) return;
@@ -576,7 +576,7 @@ function beep(critical) {
       return;
     }
     const t = c.currentTime + 0.05, o = c.createOscillator(), g = c.createGain();   // fallback: 5 s, 1 kHz, full volume
-    o.type = 'sine'; o.frequency.value = 1000;
+    o.type = 'square'; o.frequency.value = 1000;                 // square: the loudest a tone can be
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(0.97, t + 0.02);
     g.gain.setValueAtTime(0.97, t + 4.97);
