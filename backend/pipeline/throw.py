@@ -684,7 +684,14 @@ STRONG = {"min_speed": 30.0, "min_area": 40, "max_rms": 3.5, "min_path": 130, "p
           "short_min_speed": 35.0, "short_min_area": 60, "short_min_path": 100,
           "big_min_area": 90, "big_min_speed": 40.0, "big_min_path": 150, "big_rms_per_path": 0.025,
           "clean_min_area": 15, "clean_min_speed": 45.0, "clean_min_path": 150, "clean_max_rms": 1.5,
-          "fall_min_area": 90, "fall_min_speed": 50.0, "fall_min_path": 150}
+          "fall_min_area": 90, "fall_min_speed": 50.0, "fall_min_path": 150,
+          "along_deg": 30.0, "drop_max_side": 0.08, "drop_min_points": 4}
+# drop (F9, 6 Dec 2026, road-side 14:08:28 false alert "thrown out": something fell straight down the wall's outer face
+# — 7 px sideways in a 197 px drop, past a steep stretch of the line): a camera that looks ALONG its wall (the whole
+# perimeter line drawn >= along_deg from level, the road-side camera ~47°) sees a throw over the wall move SIDEWAYS
+# (across the wall); a straight drop is a thing falling (tree, wall top), not a throw. A camera facing its wall/gate
+# (gate camera, line ~2°) sees real throws come straight down, so it is never checked. On all 1208 logged throws only
+# two strong ones change: 14:08:28 and road 5 Dec 17:45:05 (never alerted); no real throw.
 # big_* (F3, 6 Dec 2026, the user's recordings 20261206-121319 / -121656: real throws at 12:13:38 and 12:19:04 measured
 # fit 5.07 / 4.97 px live — frames dropped make a real arc look bumpy — "weak_rough"): a BIG (>= big_min_area), fast,
 # long track may be as rough as big_rms_per_path of its path. Checked on all 1058 logged throws: only the user's throws
@@ -702,9 +709,22 @@ STRONG = {"min_speed": 30.0, "min_area": 40, "max_rms": 3.5, "min_path": 130, "p
 # leaf is small, slow or not falling all the way.
 
 
-def strong_throw(ev, seg=None, cfg=None):
-    """ev = a decided throw (ThrowDetector), seg = ((x, y), (x, y)) the perimeter segment it crossed, in the track's
-    pixels → None (strong: may alert) or the reason it is weak"""
+def straight_drop(track, wall, c) -> bool:
+    """F9: the track falls at every step with almost no sideways motion, and the wall line (first → last point, pixels)
+    runs >= along_deg from level (the camera looks along the wall)"""
+    if not wall or not track or len(track) < c["drop_min_points"]:
+        return False
+    (ax, ay), (bx, by) = wall
+    if math.degrees(math.atan2(abs(by - ay), abs(bx - ax) or 1e-9)) < c["along_deg"]:
+        return False
+    xs, ys = [p[1] for p in track], [p[2] for p in track]
+    drop = ys[-1] - ys[0]
+    return drop > 0 and all(b > a for a, b in zip(ys, ys[1:])) and max(xs) - min(xs) <= c["drop_max_side"] * drop
+
+
+def strong_throw(ev, seg=None, cfg=None, wall=None):
+    """ev = a decided throw (ThrowDetector), seg = ((x, y), (x, y)) the perimeter segment it crossed, wall = the whole
+    perimeter line's first → last point, both in the track's pixels → None (strong: may alert) or the reason it is weak"""
     c = {**STRONG, **(cfg or {})}
     long_clean = (ev.get("points", 0) >= c["long_points"] and ev.get("curve") == "parabola"
                   and ev.get("fit_rms", 99) <= c["long_max_rms"])
@@ -738,6 +758,8 @@ def strong_throw(ev, seg=None, cfg=None):
         (ax, ay), (bx, by) = seg
         if math.degrees(math.atan2(abs(by - ay), abs(bx - ax))) >= c["steep_deg"] and max(ys) - min(ys) < c["steep_min_rise"]:
             return "weak_flat"
+    if straight_drop(ev.get("track"), wall, c):
+        return "weak_drop"
     return None
 
 
@@ -759,6 +781,15 @@ if __name__ == "__main__":                                              # python
     assert strong_throw(shadow, ((114, 615), (904, 585))) is None                               # a flat line: no rise needed
     assert strong_throw({**ball, "speed_px_f": 14.0}) == "weak_slow" and strong_throw({**ball, "area_px": 11}) == "weak_small"
     assert strong_throw({**ball, "curve": "line"}) == "weak_straight" and strong_throw({**ball, "fit_rms": 4.5}) == "weak_rough"
+    drop = {"speed_px_f": 48.5, "area_px": 26, "fit_rms": 1.24, "path_px": 198, "curve": "parabola", "points": 5,  # F9: 14:08:28
+            "track": [[4900, 1822.0, 385.0], [4901, 1822.5, 432.0], [4902, 1826.3, 478.0], [4903, 1828.7, 526.4], [4904, 1829.5, 582.5]]}
+    road, gate = ((1493, 143), (1907, 582)), ((114, 615), (1092, 590))
+    assert strong_throw({**drop, "area_px": 60}, ((1730, 371), (1907, 582)), wall=road) == "weak_drop"
+    assert strong_throw({**drop, "area_px": 60}, ((1730, 371), (1907, 582)), wall=gate) is None   # a camera facing its wall
+    assert strong_throw({**drop, "area_px": 60}, ((1730, 371), (1907, 582))) is None                 # no wall given: as before
+    side = {**drop, "area_px": 60, "track": [[0, 1900, 385], [1, 1870, 432], [2, 1845, 478], [3, 1822, 526], [4, 1800, 582]]}
+    assert strong_throw(side, ((1730, 371), (1907, 582)), wall=road) is None                         # sideways: a throw
+    assert strong_throw(ball, ((114, 615), (904, 585)), wall=gate) is None
     fall = {"speed_px_f": 63.9, "area_px": 98, "fit_rms": 2.99, "path_px": 184, "curve": "line", "points": 4,  # F7: 13:31:07
             "track": [[0, 1016, 570], [1, 983, 625], [2, 950, 683], [3, 921, 729]]}
     assert strong_throw(fall) is None and strong_throw({**fall, "area_px": 60}) == "weak_straight"

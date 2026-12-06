@@ -579,21 +579,23 @@ class App:
             self.gate_off[cam] = {}
             log(f"GATE {cam}: check failed, gates counted as closed: {e!r}")
 
-    def crossed_segment(self, cam, ev):
-        """the perimeter segment (pixels) nearest to a throw's crossing point, or None"""
+    def crossed_segment(self, cam, ev, whole=False):
+        """the perimeter segment (pixels) nearest to a throw's crossing point, or None; whole=True: that perimeter line's
+        first → last point instead (F9: does the camera look along its wall?)"""
         try:
             cx = ev.get("crossing_xy")
             zone = self.zones.get(cam) or {}
             k = Z.segment_at((cx[0] / MUX_W, cx[1] / MUX_H), zone)
             pts = Z.perimeters(zone)[k[0]]["points"]
-            a, b = pts[k[1]], pts[k[1] + 1]
+            a, b = (pts[0], pts[-1]) if whole else (pts[k[1]], pts[k[1] + 1])
             return (a[0] * MUX_W, a[1] * MUX_H), (b[0] * MUX_W, b[1] * MUX_H)
         except Exception:
             return None
 
     def write_throw(self, cam, det, ev, wall, mode):
         self.throw_n[(cam, "throws")] += 1
-        weak = strong_throw(ev, self.crossed_segment(cam, ev))   # (5 Dec 2026) only a strong throw may alert
+        weak = strong_throw(ev, self.crossed_segment(cam, ev),   # (5 Dec 2026) only a strong throw may alert
+                            wall=self.crossed_segment(cam, ev, whole=True))
         ev = {**ev, "thrower": False, "weak": weak} if weak else {**ev, "thrower": self.thrower_at(cam, ev)}
         cx = (ev.get("crossing_xy") or (None, None))
         if ev["thrower"] and cx[0] is not None and \
