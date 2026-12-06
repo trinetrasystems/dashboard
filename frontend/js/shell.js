@@ -597,3 +597,113 @@ document.addEventListener('DOMContentLoaded', () => accessReady.then(ok => {
   refreshAlertStrip();
   setInterval(() => { if (!document.hidden || ALERT_STRIP.open) refreshAlertStrip(); }, 4000);
 }));
+
+/* ─── Picture zoom (6 Dec 2026, the user: an alert's picture zooms in and out smoothly) ───────────────────────────
+ * zoomPicture(img): the picture zooms around the mouse with the wheel, with two fingers (pinch) on a phone, with the
+ * − / + buttons or the keys − + 0, double-click / double-tap zooms in there (again: back to fit); when zoomed in, drag
+ * to move around. Smooth: a short ease on every step except while a finger / the mouse moves it. Up to 8x. */
+function zoomPicture(img) {
+  if (!img) return null;
+  if (img.__zoom) { img.__zoom.reset(); return img.__zoom; }
+  const box = document.createElement('div');
+  box.className = 'zoom-box';
+  img.parentNode.insertBefore(box, img);
+  box.appendChild(img);
+  box.insertAdjacentHTML('beforeend', `<div class="zoom-bar" role="group" aria-label="Zoom">
+      <button type="button" data-z="out" aria-label="Zoom out" title="Zoom out (−)">−</button>
+      <span class="zoom-pct">100%</span>
+      <button type="button" data-z="in" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      <button type="button" data-z="fit" class="zoom-fit" aria-label="Fit the whole picture" title="Whole picture (0)">Fit</button></div>
+    <div class="zoom-hint">Scroll or pinch to zoom · drag to move</div>`);
+  const pct = box.querySelector('.zoom-pct'), MAX = 8;
+  const z = { s: 1, x: 0, y: 0 };
+  const ptrs = new Map();
+  let drag = null, pinch = null, lastTap = 0;
+  const size = () => ({ w: img.clientWidth, h: img.clientHeight });
+  function clamp() {
+    const { w, h } = size();
+    z.s = Math.min(MAX, Math.max(1, z.s));
+    z.x = Math.min(0, Math.max(w - w * z.s, z.x));
+    z.y = Math.min(0, Math.max(h - h * z.s, z.y));
+  }
+  function draw(smooth) {
+    clamp();
+    img.style.transition = smooth ? 'transform .18s ease-out' : 'none';
+    img.style.transform = `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
+    pct.textContent = `${Math.round(z.s * 100)}%`;
+    box.classList.toggle('zoomed', z.s > 1.001);
+  }
+  function zoomAt(ns, px, py, smooth = true) {          // px, py: the point (in the box) that stays where it is
+    ns = Math.min(MAX, Math.max(1, ns));
+    z.x = px - (px - z.x) * (ns / z.s);
+    z.y = py - (py - z.y) * (ns / z.s);
+    z.s = ns;
+    draw(smooth);
+  }
+  const at = (e) => { const r = box.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const centre = () => { const { w, h } = size(); return [w / 2, h / 2]; };
+  function reset() { z.s = 1; z.x = 0; z.y = 0; draw(false); }
+  box.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const d = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+    zoomAt(z.s * Math.exp(-d * 0.0022), ...at(e));
+  }, { passive: false });
+  box.querySelector('.zoom-bar').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-z]'); if (!b) return;
+    e.stopPropagation();
+    if (b.dataset.z === 'fit') return (z.s = 1, z.x = 0, z.y = 0, draw(true));
+    zoomAt(z.s * (b.dataset.z === 'in' ? 1.5 : 1 / 1.5), ...centre());
+  });
+  box.addEventListener('dblclick', (e) => {
+    if (e.target.closest('.zoom-bar')) return;
+    e.preventDefault();
+    if (z.s > 1.001) { z.s = 1; z.x = 0; z.y = 0; draw(true); } else zoomAt(2.5, ...at(e));
+  });
+  box.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.zoom-bar')) return;
+    ptrs.set(e.pointerId, at(e));
+    box.setPointerCapture(e.pointerId);
+    if (ptrs.size === 2) {
+      const [a, b] = [...ptrs.values()];
+      pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, s: z.s }; drag = null;
+    } else if (ptrs.size === 1) {
+      if (e.pointerType === 'touch') {                   // double-tap = double-click on a phone
+        const now = Date.now();
+        if (now - lastTap < 300) { lastTap = 0; if (z.s > 1.001) { z.s = 1; z.x = 0; z.y = 0; draw(true); } else zoomAt(2.5, ...at(e)); return; }
+        lastTap = now;
+      }
+      drag = { p: at(e), x: z.x, y: z.y };
+    }
+  });
+  box.addEventListener('pointermove', (e) => {
+    if (!ptrs.has(e.pointerId)) return;
+    ptrs.set(e.pointerId, at(e));
+    if (pinch && ptrs.size >= 2) {
+      const [a, b] = [...ptrs.values()];
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1]) || 1;
+      zoomAt(pinch.s * d / pinch.d, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, false);
+    } else if (drag && z.s > 1.001) {
+      const p = at(e);
+      z.x = drag.x + p[0] - drag.p[0]; z.y = drag.y + p[1] - drag.p[1];
+      box.classList.add('dragging'); draw(false);
+    }
+  });
+  const up = (e) => {
+    ptrs.delete(e.pointerId);
+    if (ptrs.size < 2) pinch = null;
+    if (ptrs.size === 1) { const p = [...ptrs.values()][0]; drag = { p, x: z.x, y: z.y }; }
+    if (!ptrs.size) { drag = null; box.classList.remove('dragging'); }
+  };
+  ['pointerup', 'pointercancel'].forEach(t => box.addEventListener(t, up));
+  document.addEventListener('keydown', (e) => {
+    if (!box.isConnected || !box.offsetParent || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) return;
+    if (e.key === '+' || e.key === '=') zoomAt(z.s * 1.5, ...centre());
+    else if (e.key === '-' || e.key === '_') zoomAt(z.s / 1.5, ...centre());
+    else if (e.key === '0') { z.s = 1; z.x = 0; z.y = 0; draw(true); }
+  });
+  img.addEventListener('load', reset);
+  img.draggable = false;
+  img.__zoom = { reset, zoomAt, get scale() { return z.s; } };
+  reset();
+  return img.__zoom;
+}

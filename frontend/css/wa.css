@@ -1551,3 +1551,22 @@ body.sub-locked { background: var(--bg); min-height: 100vh; margin: 0; }
   .pop-actions, .hn-head { flex-wrap: wrap; }
   .ds-kv dd { min-width: 0; overflow-wrap: anywhere; }
 }
+
+/* picture zoom (shell.js zoomPicture, 6 Dec 2026): wheel / pinch / buttons, drag when zoomed */
+.zoom-box { position: relative; overflow: hidden; display: inline-block; max-width: 100%; vertical-align: top; line-height: 0;
+  border-radius: 10px; background: #000; touch-action: none; cursor: zoom-in; user-select: none; -webkit-user-select: none; }
+.zoom-box img { transform-origin: 0 0; will-change: transform; margin: 0 !important; border-radius: 0 !important; }
+.zoom-box.zoomed { cursor: grab; }
+.zoom-box.dragging { cursor: grabbing; }
+.zoom-bar { position: absolute; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 4px; line-height: 1;
+  background: rgba(15, 18, 25, .72); border-radius: 999px; padding: 4px; color: #fff; backdrop-filter: blur(4px); cursor: default; }
+.zoom-bar button { border: 0; background: transparent; color: #fff; font: inherit; font-size: 22px; font-weight: 700;
+  min-width: 40px; height: 40px; border-radius: 999px; cursor: pointer; }
+.zoom-bar button:hover { background: rgba(255, 255, 255, .16); }
+.zoom-bar .zoom-fit { font-size: 15px; padding: 0 12px; }
+.zoom-pct { font-size: 15px; min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
+.zoom-hint { position: absolute; left: 10px; bottom: 14px; line-height: 1.2; font-size: 13px; color: #fff;
+  background: rgba(15, 18, 25, .55); padding: 5px 9px; border-radius: 6px; pointer-events: none; transition: opacity .3s; }
+.zoom-box.zoomed .zoom-hint { opacity: 0; }
+@media (max-width: 640px) { .zoom-hint { display: none; } }
+@media (prefers-reduced-motion: reduce) { .zoom-box img { transition: none !important; } }

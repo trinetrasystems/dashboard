@@ -71,6 +71,11 @@ function renderList(d) {                             // today's main alerts, new
   hlPager.total(d.list_total || 0);
 }
 
+function showPic(title, sub, filename) {              // an alert's picture, zoomable (wheel / pinch / + −)
+  openModal({ title, sub, filename });
+  zoomPicture(document.querySelector('#modal-body .modal-img'));
+}
+
 function pickKind(kind, scroll) {
   H.kind = H.kind === kind && scroll ? '' : kind;    // a count clicked again: back to all
   hlPager.reset();
@@ -120,13 +125,13 @@ onReady(() => {
   $('home-now').addEventListener('click', (e) => {
     const a = e.target.closest('[data-ack]'); if (a) return ackOne(a.dataset.ack);
     if (e.target.closest('#hn-ack-all')) return ackAll();
-    const p = e.target.closest('[data-pic]'); if (p) openModal({ title: p.dataset.title, sub: '', filename: p.dataset.pic });
+    const p = e.target.closest('[data-pic]'); if (p) showPic(p.dataset.title, '', p.dataset.pic);
   });
   $('home-today').addEventListener('click', (e) => { const b = e.target.closest('[data-kind]'); if (b) pickKind(b.dataset.kind, true); });
   $('hl-filters').addEventListener('click', (e) => { const b = e.target.closest('[data-kind]'); if (b) pickKind(b.dataset.kind, false); });
   $('hl-rows').addEventListener('click', (e) => {
     const a = e.target.closest('[data-ack]'); if (a) return ackOne(a.dataset.ack);
-    const r = e.target.closest('[data-pic]'); if (r) openModal({ title: r.dataset.title, sub: r.dataset.sub, filename: r.dataset.pic });
+    const r = e.target.closest('[data-pic]'); if (r) showPic(r.dataset.title, r.dataset.sub, r.dataset.pic);
   });
   $('home-cams').addEventListener('click', (e) => {
     const i = e.target.closest('[data-full]'); if (!i) return;

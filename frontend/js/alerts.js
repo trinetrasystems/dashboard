@@ -119,6 +119,7 @@ function openSnap(id) {
   $('snap-sub').textContent = `${a.message} · ${a.camera}${a.zone ? ' · ' + a.zone : ''} · ${fmtTs(a.triggered_at)}`;
   $('snap-img').src = `/images/${encodeURIComponent(a.image)}`;
   $('snap-modal').hidden = false;
+  zoomPicture($('snap-img'));                          // zoom in / out: wheel, pinch, + − buttons
 }
 
 /* ════════ rules ════════ */
