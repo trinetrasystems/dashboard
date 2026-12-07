@@ -229,7 +229,16 @@ const canSee = (me, need) => { const keep = ME; ME = me || ME; try { return can(
 function currentPage() { return location.pathname.split('/').pop() || 'index.html'; }
 function firstAllowedPage() { return (ME.first_page || '').replace(/^\//, '') || NAV.flatMap(g => g.items).find(it => can(it.need))?.href; }
 
+/** the site's kiosk monitor (browser opened with ?kiosk=1, remembered by osk.js; ?kiosk=0 turns it off) */
+function isKiosk() {
+  const q = new URLSearchParams(location.search).get('kiosk');
+  if (q === '0') return false;
+  if (q === '1') return true;
+  try { return localStorage.getItem('trn-kiosk') === '1'; } catch (_) { return false; }
+}
+
 async function signOut() {
+  if (isKiosk()) return;    // (7 Dec 2026, the user) the kiosk monitor stays signed in: no sign-out there, not even by accident
   if (typeof leavingPage === 'function') leavingPage();      // api.js: the page's polls stop before the session ends,
   if (typeof requestsSettled === 'function') await requestsSettled();   // and those on their way finish first
   try { await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: '{}' }); } catch (_) { }
@@ -360,7 +369,7 @@ function renderSidebar() {
         <div class="tn-pop" role="menu">
           <div class="tn-pop-who"><b>${escapeHtml(who.name)}</b><small>${escapeHtml(who.role)}</small></div>
           ${ME.own_password ? `<button type="button" class="tn-pop-item" id="change-pw">${icon('key')}<span>Change password</span></button>` : ''}
-          <button type="button" class="tn-pop-item" id="sign-out">${icon('log-out')}<span>Sign out</span></button>
+          ${isKiosk() ? '' : `<button type="button" class="tn-pop-item" id="sign-out">${icon('log-out')}<span>Sign out</span></button>`}
         </div></div>
     </div>`;
   const tb = document.getElementById('theme-btn');                     // the page's theme button moves into the bar

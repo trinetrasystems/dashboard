@@ -60,7 +60,12 @@ async function init() {
     $('continue-btn').href = nextPage();
     $('login-form').hidden = true;
   }
+  const kiosk = (() => { const q = new URLSearchParams(location.search).get('kiosk');   // the kiosk monitor: no Sign out
+    if (q === '0') return false; if (q === '1') return true;
+    try { return localStorage.getItem('trn-kiosk') === '1'; } catch (_) { return false; } })();
+  if (kiosk) $('switch-btn').hidden = true;
   $('switch-btn').addEventListener('click', async () => {
+    if (kiosk) return;
     await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
     location.reload();
   });
