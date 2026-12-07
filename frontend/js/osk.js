@@ -16,6 +16,18 @@
   } catch { return; }
   document.documentElement.classList.add('kiosk');
 
+  // (7 Dec 2026, the user) the kiosk monitor goes back to the Live page after 3 minutes nobody touched it — someone
+  // tapped Vehicles / Alerts / Users and walked away. Never from the sign-in page.
+  (() => {
+    const IDLE_MS = 3 * 60 * 1000;
+    const page = location.pathname.replace(/^.*\//, '') || 'index.html';
+    if (page === 'index.html' || page === 'login.html') return;
+    let last = Date.now();
+    for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'scroll'])
+      addEventListener(ev, () => { last = Date.now(); }, { capture: true, passive: true });
+    setInterval(() => { if (Date.now() - last >= IDLE_MS) location.href = 'index.html'; }, 10000);
+  })();
+
   const TEXT = new Set(['text', 'search', 'password', 'email', 'url', 'tel', 'number', 'time']);
   const eligible = (t) => t && ((t.tagName === 'INPUT' && TEXT.has((t.getAttribute('type') || 'text').toLowerCase()))
     || t.tagName === 'TEXTAREA') && !t.disabled && !t.readOnly;
