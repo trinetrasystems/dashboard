@@ -274,7 +274,11 @@ class Access:
             s = conn.execute("SELECT * FROM web_sessions WHERE token_hash=?", (h,)).fetchone()
             if not s:
                 return {**anon, "expired": True}
-            idle = now - datetime.fromisoformat(s["last_seen"]) > timedelta(minutes=config.IDLE_MINUTES)
+            # A session set by hand to run until 2099 or later is the site's wall screen (kiosk): it never goes
+            # idle, so a power cut or network break of any length never leaves the screen on the sign-in page.
+            # Every session made by signing in lasts 12 / 24 h and keeps the idle rule.
+            kiosk = s["expires"] >= "2099"
+            idle = not kiosk and now - datetime.fromisoformat(s["last_seen"]) > timedelta(minutes=config.IDLE_MINUTES)
             if now.isoformat() > s["expires"] or idle:
                 with self.lock, conn:
                     conn.execute("DELETE FROM web_sessions WHERE token_hash=?", (h,))
