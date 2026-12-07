@@ -47,6 +47,8 @@ def main(argv=None):
         sys.exit("the zone needs the perimeter line, the outside point and a throw band")
     cap = cv2.VideoCapture(a.video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    if "speed_scale" not in cfg:                         # (7 Dec 2026) speeds judged at throw.TUNED_FPS, as live
+        det.set_fps(fps)
     if a.out:
         os.makedirs(a.out, exist_ok=True)
     x0, y0, x1, y1 = det.box

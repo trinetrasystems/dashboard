@@ -76,6 +76,13 @@ RETRY_S = int(os.environ.get("PERIMETER_RETRY_S", "60"))
 # never falls behind real time. (7 Dec 2026: 1000 ms with drop-on-latency OFF was tried for 7 min — the pipeline could
 # not decode the 2880x1616 road-side camera at every frame in real time and fell 3.5 MIN behind; back to this.)
 RTSP_LATENCY_MS = int(os.environ.get("PERIMETER_RTSP_LATENCY_MS", "300"))
+# (7 Dec 2026, the user: gate-camera vehicle pictures blocky / smeared, throws missed) NEWEST FRAME: each camera's decoded
+# pictures go through a small leaky queue (NEWEST_KEEP pictures) before the muxer. When the pipeline is slow for a moment
+# (several pictures written at once as a bus passes) the queue drops WHOLE old pictures and the decoder never waits;
+# before, the decoder waited, the RTSP jitterbuffer filled and threw away PACKETS ("drop-on-latency"): the next 1–2 s of
+# pictures were broken until the next key frame. Throw frame numbers count the camera's frames (skips = real gaps).
+NEWEST_FRAME = os.environ.get("PERIMETER_NEWEST_FRAME", "1") != "0"
+NEWEST_KEEP = 1
 RTP_STATS_S = 60                                       # log the RTP packets lost / late per camera every minute
 HANG_S, EXIT_S, CLOSE_S, CLOSE_MAX = 60, 20, 60, 3   # watchdog(): main loop silent / shutdown / old connection closing
 TRACKER = "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app/config_tracker_NvDCF_perf.yml"
@@ -254,6 +261,11 @@ class App:
         self.full_want, self.full_got, self.full_cv = set(), {}, threading.Condition()   # a throw's colour frame (alert)
         self.throw_n = collections.Counter()               # camera → throws, dropped frames, frames fed
         self.cam_frame = collections.Counter()
+        self.pts_no = [dict() for _ in range(n)]           # camera → {buffer PTS: its camera frame number} (newest 256)
+        self.pts_hit, self.pts_miss = [0] * n, [0] * n     # throw frames numbered by PTS / by count (PTS not found)
+        self.src_prev, self.src_fps = [0] * n, [0.0] * n   # camera frames per second (decoded, before the queue)
+        self.jb_drops = [0] * n                            # RTSP jitterbuffer "packets dropped" messages
+        self.cam_i = {s["name"]: i for i, s in enumerate(self.srcs)}
         self.throw_day = None
         self.near_seen = {}                                # camera → deque of monotonic times a person was near the wall
         self.land = {}                                     # camera → landing layout (cameras with a landing zone)
@@ -729,7 +741,12 @@ class App:
             return
         persons = [b for b, _c, lab, _f in boxes if Z.target_of(lab) == "person"]
         vehicles = [b for b, _c, lab, _f in boxes if Z.is_vehicle(lab)]   # (5 Dec 2026) their motion is no throw either
-        self.cam_frame[cam] += 1
+        i, last = self.cam_i[cam], self.cam_frame[cam]
+        no = self.pts_no[i].get(fm.buf_pts)
+        if no is not None and no > last:                  # the camera's own frame number: skipped frames = real gaps
+            self.pts_hit[i] += 1; self.cam_frame[cam] = no
+        else:
+            self.pts_miss[i] += 1; self.cam_frame[cam] = last + 1
         q = self.throw_q[cam]
         with self.throw_cv:
             if len(q) >= 30:                                  # the worker is behind by a second: drop the oldest
@@ -779,8 +796,8 @@ class App:
             log("tracker config not written (NVIDIA default used):", repr(e)); return TRACKER
 
     def make_source(self, i):
-        s = self.srcs[i]; self.gen[i] += 1
-        b = Gst.ElementFactory.make("nvurisrcbin", f"src{i}_g{self.gen[i]}")
+        s = self.srcs[i]; self.gen[i] += 1; self.pts_no[i] = {}
+        b = Gst.ElementFactory.make("nvurisrcbin", f"uri{i}_g{self.gen[i]}" if NEWEST_FRAME else f"src{i}_g{self.gen[i]}")
         b.set_property("uri", s["uri"]); setp(b, "drop-frame-interval", 0 if s.get("throw") else self.drop)
         if self.gen[i] == 1:                               # what the decoder really does (logged once per camera)
             try: d = b.get_property("drop-frame-interval")
@@ -793,13 +810,30 @@ class App:
         else:
             setp(b, "latency", RTSP_LATENCY_MS)
             setp(b, "select-rtp-protocol", 0 if s.get("transport") == "udp" else 4)
+        if NEWEST_FRAME:                                   # nvurisrcbin → leaky queue, in one bin named src<i>_g<gen>
+            u, b = b, Gst.Bin.new(f"src{i}_g{self.gen[i]}")
+            q = Gst.ElementFactory.make("queue", f"newest{i}_g{self.gen[i]}")
+            Gst.util_set_object_arg(q, "leaky", "downstream")
+            q.set_property("max-size-buffers", NEWEST_KEEP); q.set_property("max-size-bytes", 0); q.set_property("max-size-time", 0)
+            b.add(u); b.add(q)
+            u.connect("pad-added", self.on_inner_pad, b, q, i)
         b.connect("pad-added", self.on_pad, i)
         self.pipe.add(b); self.bins[i] = b; self.started_at[i] = time.monotonic()
         return b
 
-    def on_pad(self, src, pad, i):
+    def on_inner_pad(self, src, pad, b, q, i):
+        """NEWEST_FRAME: the camera's video → the leaky queue; the queue's output becomes the bin's pad (→ on_pad)"""
         caps = pad.get_current_caps() or pad.query_caps(None)
-        if not caps.get_structure(0).get_name().startswith("video"): return
+        if not caps.get_structure(0).get_name().startswith("video") or b.get_static_pad("src") is not None: return
+        pad.add_probe(Gst.PadProbeType.BUFFER, self.on_src_buffer, i)      # counted BEFORE the queue: every camera frame
+        if pad.link(q.get_static_pad("sink")) != Gst.PadLinkReturn.OK:
+            log(f"ERROR linking camera {self.cams[i]} to its frame queue"); return
+        g = Gst.GhostPad.new("src", q.get_static_pad("src")); g.set_active(True); b.add_pad(g)
+
+    def on_pad(self, src, pad, i):
+        if not NEWEST_FRAME:                               # (NEWEST_FRAME: on_inner_pad took the video pad only)
+            caps = pad.get_current_caps() or pad.query_caps(None)
+            if not caps.get_structure(0).get_name().startswith("video"): return
         live = self.srcs[i]["type"] == "rtsp"
         def ev(p, inf):
             if self.stopping: return Gst.PadProbeReturn.DROP
@@ -810,7 +844,7 @@ class App:
                 return Gst.PadProbeReturn.DROP
             return Gst.PadProbeReturn.OK
         pad.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM | Gst.PadProbeType.EVENT_FLUSH, ev)
-        pad.add_probe(Gst.PadProbeType.BUFFER, self.on_src_buffer, i)
+        if not NEWEST_FRAME: pad.add_probe(Gst.PadProbeType.BUFFER, self.on_src_buffer, i)
         if self.mux_pads[i] is None:
             held = self.held[i][1].get_name() if self.held[i] else None   # never the input the old source still holds
             k = next(k for k in (i, i + len(self.srcs)) if f"sink_{k}" != held)
@@ -825,6 +859,10 @@ class App:
     def on_src_buffer(self, pad, info, i):
         if self.stopping: return Gst.PadProbeReturn.DROP
         self.last_buf[i] = time.monotonic(); self.src_frames[i] += 1
+        buf = info.get_buffer()
+        if buf is not None and buf.pts != Gst.CLOCK_TIME_NONE:          # its camera frame number, found again after the
+            d = self.pts_no[i]; d[buf.pts] = self.src_frames[i]         # muxer by the PTS (throw frame numbers)
+            if len(d) > 256: del d[next(iter(d))]
         return Gst.PadProbeReturn.OK
 
     def restart_source(self, i):
@@ -950,6 +988,11 @@ class App:
                 log(f"camera {self.cams[si[0]]} error (pipeline keeps running): {err.message}"); self.last_buf[si[0]] = 0.0
         elif t == Gst.MessageType.WARNING:
             w, _ = msg.parse_warning(); log("WARN", msg.src.get_name(), w.message)
+        elif t == Gst.MessageType.ELEMENT:
+            st = msg.get_structure()
+            if st is not None and st.get_name() == "drop-msg":          # the RTSP jitterbuffer threw packets away
+                si = self.source_index(msg.src)
+                if si is not None: self.jb_drops[si[0]] += 1
 
     # ---- per batch: zones → images
     def probe(self, pad, info, _):
@@ -1379,13 +1422,19 @@ class App:
                 GLib.timeout_add_seconds(15, lambda: (log("STALL: EOS did not finish - hard exit"), os._exit(3)))
             elif nsf == sf: self._wd = (pf, nsf, time.monotonic())
             self.fps = {c: round(self.fps_cnt[c] / 5.0, 2) for c in self.cams}; self.fps_cnt.clear()
+            for i, c in enumerate(self.cams):                # camera frames / s (decoded) → the throw speed scale
+                self.src_fps[i] = round((self.src_frames[i] - self.src_prev[i]) / 5.0, 2); self.src_prev[i] = self.src_frames[i]
+                det = self.throw_det.get(c)
+                if det is not None and det.ok:
+                    by_pts = self.pts_hit[i] >= self.pts_miss[i]
+                    det.set_fps(self.src_fps[i] if by_pts else self.fps.get(c, 0))
             mono = time.monotonic()
             land = self.landing_state()
             streams = [{"name": s["name"], "type": s["type"], "online": self.online[i], "throw": bool(s.get("throw")),
                         "mode": self.modes[s["name"]].mode, "saturation": self.modes[s["name"]].sat,
                         "reachable": None if self.reach[i] is None or self.online[i] else self.reach[i][1],
                         "last_frame_s": None if not self.last_buf[i] else round(mono - self.last_buf[i], 1),
-                        "fps": self.fps.get(s["name"], 0), "reconnects": self.reconnects[i],
+                        "fps": self.fps.get(s["name"], 0), "camera_fps": self.src_fps[i], "reconnects": self.reconnects[i],
                         "images": {c: n for (cam, c), n in self.counts.items() if cam == s["name"]},
                         "throw_stats": self.throw_stats(s["name"]), "throw_dir": s.get("throw_dir") or "both",
                         "vehicles": {f"{ln} {way}": n for (cam, ln, way), n in self.vcount.items() if cam == s["name"]},
@@ -1429,6 +1478,10 @@ class App:
                         break
                     f = el.get_factory()
                     if f is not None and f.get_name() == "rtpjitterbuffer":
+                        try:
+                            if not el.get_property("post-drop-messages"): el.set_property("post-drop-messages", True)
+                        except TypeError:
+                            pass
                         st = el.get_property("stats")
                         for k in ("num-pushed", "num-lost", "num-late"):
                             ok2, v = st.get_uint64(k)
@@ -1441,6 +1494,15 @@ class App:
                 if d["num-lost"] > 0 or d["num-late"] > 0:
                     log(f"RTP {self.cams[i]}: {d['num-lost']} packet(s) lost, {d['num-late']} late of {d['num-pushed']} "
                         f"in the last {RTP_STATS_S} s (video may be damaged)")
+                if self.jb_drops[i]:                       # drop-on-latency: never in the stats above (7 Dec 2026)
+                    log(f"RTP {self.cams[i]}: video data thrown away {self.jb_drops[i]} time(s) in the last {RTP_STATS_S} s "
+                        f"(pictures damaged: the input waited too long)")
+                    self.jb_drops[i] = 0
+                rep_n = self.__dict__.setdefault("_newest_rep", collections.Counter())
+                if NEWEST_FRAME and rep_n[i] % 30 == 0:    # once at the start, then every 30 min
+                    log(f"NEWEST FRAME {self.cams[i]}: camera {self.src_fps[i]} fps, processed {self.fps.get(self.cams[i], 0)} fps"
+                        + (f"; throw frames numbered by PTS {self.pts_hit[i]} / by count {self.pts_miss[i]}" if self.cams[i] in self.throw_det else ""))
+                rep_n[i] += 1
         except Exception as e:
             log("RTP stats not read:", repr(e)[:200])
         return True
@@ -1493,7 +1555,8 @@ class App:
         GLib.timeout_add_seconds(5, self.write_state)
         GLib.timeout_add_seconds(RECONNECT_S, self.watch_sources)
         GLib.timeout_add_seconds(RTP_STATS_S, self.rtp_stats)
-        log(f"RTSP input: {RTSP_LATENCY_MS} ms buffer, late packets dropped (never behind real time)")
+        log(f"RTSP input: {RTSP_LATENCY_MS} ms buffer, late packets dropped (never behind real time)"
+            + ("; newest frame: a slow moment skips whole pictures, never damages them" if NEWEST_FRAME else ""))
         log(f"starting {len(self.srcs)} camera(s): " + ", ".join(f"{s['name']} ({s['type']}{', throw detection: every frame' if s.get('throw') else ''})" for s in self.srcs)
             + f"; images every {self.save_every:g} s per camera and class → {self.incoming}")
         threading.Thread(target=self.watchdog, daemon=True, name="watchdog").start()

@@ -38,6 +38,8 @@ from collections import Counter, deque
 
 import zones as Z
 
+TUNED_FPS = 18.0        # (7 Dec 2026) the frame rate every px / frame limit was set at (see speed_scale)
+
 DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_frac": 0.30, "blob_area_px": (3, 600),
             "person_ioa": 0.2, "gate_px": 60, "max_step_px": 150, "max_missed_frames": 1, "min_track_points": 3,
             "min_fit_points": 5, "min_side_points": 2, "min_speed_px_per_frame": 8.0, "max_fit_rms_px": 5.5,
@@ -49,7 +51,13 @@ DEFAULTS = {"history": 300, "var_threshold": 25, "warmup": 30, "scene_change_fra
             "short_points": 4, "short_max_step_ratio": 1.6,
             "one_side_deep_px": 120, "one_side_min_points": 3, "one_side_min_speed": 25.0,
             "clutter_keep_big": 10, "clutter_big_area": 60, "clutter_ok_area": 60, "clutter_ok_speed": 30.0,
-            "clutter_ok_points": 5, "clutter_ok_rms": 3.5, "clutter_big_cams": ["gate-camera"]}
+            "clutter_ok_points": 5, "clutter_ok_rms": 3.5, "clutter_big_cams": ["gate-camera"],
+            "speed_scale": 1.0, "max_gap_frames": 8}
+# speed_scale (7 Dec 2026, the user's throw tests 14:27 / 14:33 after the cameras went to 1080p 25 fps): every speed limit
+# here and in STRONG is in px per frame AT TUNED_FPS (the gate camera ran ~18 fps live when they were set, 28 Nov – 6 Dec).
+# At 25 fps the same throw moves 28 % less per frame and real throws fell under the limits ("weak_slow" / "weak_rough").
+# set_fps() scales the measured px / frame to TUNED_FPS (speed_px_f = measured x fps / TUNED_FPS; speed_raw_px_f = measured).
+# max_gap_frames: a track is not continued across more than this many frames (the pipeline skipped frames: a stall)
 # one_side_* (6 Dec 2026, the user's recording 20261206-114552: a real throw IN over the main gate was seen on one side
 # of the line only once — no contrast against the sunny road — and dropped as "on_the_line"): a track seen ONCE on one
 # side still crossed when, on the other side, it has one_side_min_points points reaching one_side_deep_px from the
@@ -296,8 +304,10 @@ def _path_shape(pts, line, outside, c, areas=None):
     m["stalls"] = stalls
     if stalls > c["max_stalls"]:
         return False, "stalled", m
-    speed = sorted(steps)[len(steps) // 2]
+    raw = sorted(steps)[len(steps) // 2]
+    speed = raw * c.get("speed_scale", 1.0)                         # px / frame at TUNED_FPS (see speed_scale)
     m["speed_px_f"] = round(speed, 1)
+    m["speed_raw_px_f"] = round(raw, 1)
     length = max(math.hypot(x - pts[0][1], y - pts[0][2]) for _f, x, y in pts)   # farthest from its start (a ball
                                                                      # thrown up falls back near it: 5 Dec 2026)
     m["path_px"] = round(length)
@@ -312,7 +322,7 @@ def _path_shape(pts, line, outside, c, areas=None):
     # (up then down: a lob) and never in x
     # tiny steps = a few px, or (5 Dec 2026) under 15 % of the median speed: a 2 px sideways wobble of a ball rising 45
     # px a frame from the hand is no reversal (the user's throw out over the main gate, recording 20261205-162656)
-    tiny = max(1.5, 0.15 * speed)
+    tiny = max(1.5, 0.15 * raw)
     dx = [b - a for a, b in zip(xs, xs[1:]) if abs(b - a) > tiny]
     dy = [b - a for a, b in zip(ys, ys[1:]) if abs(b - a) > tiny]
     flips = lambda d: sum(1 for a, b in zip(d, d[1:]) if (a > 0) != (b > 0))
@@ -484,6 +494,11 @@ class ThrowDetector:
         return ix * iy / max(1, a[2] * a[3])
 
     # ── tracks ────────────────────────────────────────────────────────────────────────────────────────────
+    def set_fps(self, fps):
+        """the frames per second that frame numbers count (the camera's): speeds are judged at TUNED_FPS"""
+        if fps and fps > 2:
+            self.c["speed_scale"] = round(min(2.0, max(0.4, fps / TUNED_FPS)), 3)
+
     def rewarm(self):
         """the camera (re)connected: learn the background again before anything counts (called from any thread)"""
         self.rewarm_asked = True
@@ -517,6 +532,8 @@ class ThrowDetector:
     def _track(self, frame_no, t, spots):
         pairs = []
         for i, tr in enumerate(self.tracks):
+            if frame_no - tr["pts"][-1][0] > self.c["max_gap_frames"]:
+                continue                                              # frames skipped for too long: not continued
             px, py, gate = self._predict(tr, frame_no)
             for j, (x, y, _a) in enumerate(spots):
                 d = math.hypot(x - px, y - py)
@@ -707,7 +724,7 @@ class ThrowDetector:
 # down. The live pipeline alerts only strong throws; the weak ones are logged (events.jsonl "weak") for review.
 STRONG = {"min_speed": 30.0, "min_area": 40, "max_rms": 3.5, "min_path": 130, "parabola": True,
           "steep_deg": 65.0, "steep_min_rise": 40,
-          "long_points": 10, "long_min_speed": 25.0, "long_max_rms": 2.0,
+          "long_points": 10, "long_min_speed": 20.0, "long_max_rms": 2.0,
           "short_min_speed": 35.0, "short_min_area": 60, "short_min_path": 100,
           "big_min_area": 90, "big_min_speed": 40.0, "big_min_path": 150, "big_rms_per_path": 0.025,
           "clean_min_area": 15, "clean_min_speed": 45.0, "clean_min_path": 150, "clean_max_rms": 1.5,
@@ -725,6 +742,9 @@ STRONG = {"min_speed": 30.0, "min_area": 40, "max_rms": 3.5, "min_path": 130, "p
 # change; night glare (road 5 Dec 21:27), a night speck (gate 6 Dec 01:35) and leaves (road 5 Dec 10:33) were 40–71 px.
 # clean_* (F5, same day, 12:13:47: a real ball thrown out far away, 38 px, fit 1.02 → "weak_small"): a small spot is
 # strong when its arc is very clean, fast and long (pillar specks are slow / short / rough).
+# long_min_speed 25 → 20 (7 Dec 2026, the user's throw IN at 14:27:42 from behind the left wall: 10 points, fit 1.94,
+# 24.9 px/f at 18 fps → "weak_slow"): on all 1977 logged tracks (6–7 Dec) only 2 more pass — a real ball (road 6 Dec
+# 17:12:53, missed then) and a night insect (road 6 Dec 21:44, outside the 07–18 throw-alert hours).
 # long_* (6 Dec 2026, the user's recording 20261206-112714: a real throw IN over the right gate, 17 points, a clean arc
 # (fit 1.57 px), measured 28.7 px/frame live → "weak_slow"): a LONG clean arc (>= long_points points, parabola, fit <=
 # long_max_rms) is strong from long_min_speed. Every slow false track of 6 Dec was 12–25 px/frame and short or rough.
