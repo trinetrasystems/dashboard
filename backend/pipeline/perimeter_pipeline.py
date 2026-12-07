@@ -72,6 +72,11 @@ OUT_W, OUT_H = 960, 540
 MIN_FREE_GB, MAX_TEMP_C, RAM_FLOOR_KB = 5.0, 85.0, 716_800
 RECONNECT_S = 10
 RETRY_S = int(os.environ.get("PERIMETER_RETRY_S", "60"))
+# (7 Dec 2026) RTSP input buffer. nvurisrcbin's jitterbuffer has drop-on-latency ON by default: with 300 ms it threw
+# away video packets whenever a big frame of the 2880x1616 road-side camera took longer to arrive -> the decoder
+# showed smeared / see-through pictures (a bus passed as a "ghost", never detected or counted). Now: 1 s, nothing dropped.
+RTSP_LATENCY_MS = int(os.environ.get("PERIMETER_RTSP_LATENCY_MS", "1000"))
+RTP_STATS_S = 60                                       # log the RTP packets lost / late per camera every minute
 HANG_S, EXIT_S, CLOSE_S, CLOSE_MAX = 60, 20, 60, 3   # watchdog(): main loop silent / shutdown / old connection closing
 TRACKER = "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app/config_tracker_NvDCF_perf.yml"
 THROW_DIRS = {"both": ("in", "out"), "in": ("in",), "out": ("out",)}
@@ -786,7 +791,7 @@ class App:
         if s["type"] == "file":
             setp(b, "file-loop", self.loop_files)
         else:
-            setp(b, "latency", 300)
+            setp(b, "latency", RTSP_LATENCY_MS); setp(b, "drop-on-latency", False)
             setp(b, "select-rtp-protocol", 0 if s.get("transport") == "udp" else 4)
         b.connect("pad-added", self.on_pad, i)
         self.pipe.add(b); self.bins[i] = b; self.started_at[i] = time.monotonic()
@@ -1408,6 +1413,38 @@ class App:
         return {"watching": det.ok, "throws": self.throw_n[(cam, "throws")], "dropped": self.throw_n[(cam, "dropped")],
                 "queue": len(self.throw_q.get(cam) or ()), **(det.summary() if det.ok else {})}
 
+    def rtp_stats(self):
+        """(7 Dec 2026) every minute: RTP packets lost / late per camera since the last look (from the jitterbuffer
+        inside each camera's source); logged only when some were lost or late — a camera whose video gets damaged"""
+        try:
+            last = self.__dict__.setdefault("_rtp_last", {})
+            for i, b in enumerate(self.bins):
+                if b is None or self.srcs[i]["type"] != "rtsp":
+                    continue
+                tot = collections.Counter()
+                it = b.iterate_recurse()
+                while True:
+                    ok, el = it.next()
+                    if ok != Gst.IteratorResult.OK:
+                        break
+                    f = el.get_factory()
+                    if f is not None and f.get_name() == "rtpjitterbuffer":
+                        st = el.get_property("stats")
+                        for k in ("num-pushed", "num-lost", "num-late"):
+                            ok2, v = st.get_uint64(k)
+                            if ok2:
+                                tot[k] += v
+                key = (i, self.gen[i])                     # a new connection starts its own count
+                prev = last.get(key, collections.Counter())
+                d = {k: tot[k] - prev[k] for k in ("num-pushed", "num-lost", "num-late")}
+                last[key] = tot
+                if d["num-lost"] > 0 or d["num-late"] > 0:
+                    log(f"RTP {self.cams[i]}: {d['num-lost']} packet(s) lost, {d['num-late']} late of {d['num-pushed']} "
+                        f"in the last {RTP_STATS_S} s (video may be damaged)")
+        except Exception as e:
+            log("RTP stats not read:", repr(e)[:200])
+        return True
+
     def watchdog(self):
         """fail-safe, in its own thread (works while the main loop is blocked): the pipeline never stays half-alive.
         - the main loop silent for HANG_S (watch_sources beats every RECONNECT_S) → hard exit, code 6
@@ -1455,6 +1492,8 @@ class App:
         self.safety()
         GLib.timeout_add_seconds(5, self.write_state)
         GLib.timeout_add_seconds(RECONNECT_S, self.watch_sources)
+        GLib.timeout_add_seconds(RTP_STATS_S, self.rtp_stats)
+        log(f"RTSP input: {RTSP_LATENCY_MS} ms buffer, late packets kept (not dropped)")
         log(f"starting {len(self.srcs)} camera(s): " + ", ".join(f"{s['name']} ({s['type']}{', throw detection: every frame' if s.get('throw') else ''})" for s in self.srcs)
             + f"; images every {self.save_every:g} s per camera and class → {self.incoming}")
         threading.Thread(target=self.watchdog, daemon=True, name="watchdog").start()
