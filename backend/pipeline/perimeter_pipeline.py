@@ -72,10 +72,10 @@ OUT_W, OUT_H = 960, 540
 MIN_FREE_GB, MAX_TEMP_C, RAM_FLOOR_KB = 5.0, 85.0, 716_800
 RECONNECT_S = 10
 RETRY_S = int(os.environ.get("PERIMETER_RETRY_S", "60"))
-# (7 Dec 2026) RTSP input buffer. nvurisrcbin's jitterbuffer has drop-on-latency ON by default: with 300 ms it threw
-# away video packets whenever a big frame of the 2880x1616 road-side camera took longer to arrive -> the decoder
-# showed smeared / see-through pictures (a bus passed as a "ghost", never detected or counted). Now: 1 s, nothing dropped.
-RTSP_LATENCY_MS = int(os.environ.get("PERIMETER_RTSP_LATENCY_MS", "1000"))
+# RTSP input buffer (ms). nvurisrcbin keeps drop-on-latency ON (its default): late packets are dropped, so the pipeline
+# never falls behind real time. (7 Dec 2026: 1000 ms with drop-on-latency OFF was tried for 7 min — the pipeline could
+# not decode the 2880x1616 road-side camera at every frame in real time and fell 3.5 MIN behind; back to this.)
+RTSP_LATENCY_MS = int(os.environ.get("PERIMETER_RTSP_LATENCY_MS", "300"))
 RTP_STATS_S = 60                                       # log the RTP packets lost / late per camera every minute
 HANG_S, EXIT_S, CLOSE_S, CLOSE_MAX = 60, 20, 60, 3   # watchdog(): main loop silent / shutdown / old connection closing
 TRACKER = "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app/config_tracker_NvDCF_perf.yml"
@@ -791,7 +791,7 @@ class App:
         if s["type"] == "file":
             setp(b, "file-loop", self.loop_files)
         else:
-            setp(b, "latency", RTSP_LATENCY_MS); setp(b, "drop-on-latency", False)
+            setp(b, "latency", RTSP_LATENCY_MS)
             setp(b, "select-rtp-protocol", 0 if s.get("transport") == "udp" else 4)
         b.connect("pad-added", self.on_pad, i)
         self.pipe.add(b); self.bins[i] = b; self.started_at[i] = time.monotonic()
@@ -1493,7 +1493,7 @@ class App:
         GLib.timeout_add_seconds(5, self.write_state)
         GLib.timeout_add_seconds(RECONNECT_S, self.watch_sources)
         GLib.timeout_add_seconds(RTP_STATS_S, self.rtp_stats)
-        log(f"RTSP input: {RTSP_LATENCY_MS} ms buffer, late packets kept (not dropped)")
+        log(f"RTSP input: {RTSP_LATENCY_MS} ms buffer, late packets dropped (never behind real time)")
         log(f"starting {len(self.srcs)} camera(s): " + ", ".join(f"{s['name']} ({s['type']}{', throw detection: every frame' if s.get('throw') else ''})" for s in self.srcs)
             + f"; images every {self.save_every:g} s per camera and class → {self.incoming}")
         threading.Thread(target=self.watchdog, daemon=True, name="watchdog").start()
