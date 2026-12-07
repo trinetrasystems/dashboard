@@ -460,6 +460,9 @@ function initSearch({ placeholder = 'Search…', onFilter = null } = {}) {
   return input;
 }
 
+/* the kiosk monitor's on-screen keyboard (osk.js: does nothing unless this browser was opened with ?kiosk=1) */
+(() => { const s = document.createElement('script'); s.src = 'js/osk.js'; document.head.appendChild(s); })();
+
 /** the page head's day / week / month / custom control. { time: true } (7 Dec 2026, Vehicles + the alert log) adds a
  *  time pill and From / To times in the Custom box: st.tf = start time on the first day, st.tt = end time (that minute
  *  included) on the last day; '' = the whole day. Today / Week / Month go back to whole days. */

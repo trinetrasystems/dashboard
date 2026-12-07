@@ -306,7 +306,7 @@ class Access:
         Deny by default: anything not listed needs the Trinetra team."""
         if path in PAGE_NEED:
             return PAGE_NEED[path]
-        if path.startswith(("/css/", "/assets/", "/img/", "/fonts/")) or path in ("/favicon.ico", "/js/login.js"):
+        if path.startswith(("/css/", "/assets/", "/img/", "/fonts/")) or path in ("/favicon.ico", "/js/login.js", "/js/osk.js"):   # osk: kiosk keyboard, sign-in page too
             return None
         if path.startswith("/js/"):
             return "any"                                   # page scripts: signed in (no data in them)
