@@ -460,40 +460,72 @@ function initSearch({ placeholder = 'Search…', onFilter = null } = {}) {
   return input;
 }
 
-function initRangeControl(onChange) {
+/** the page head's day / week / month / custom control. { time: true } (7 Dec 2026, Vehicles + the alert log) adds a
+ *  time pill and From / To times in the Custom box: st.tf = start time on the first day, st.tt = end time (that minute
+ *  included) on the last day; '' = the whole day. Today / Week / Month go back to whole days. */
+function initRangeControl(onChange, opts = {}) {
   const $id = (id) => document.getElementById(id);
-  const st = { range: 'today', from: isoDay(new Date()), to: isoDay(new Date()) };
+  const st = { range: 'today', from: isoDay(new Date()), to: isoDay(new Date()), tf: '', tt: '' };
+  const withTime = !!opts.time;
+  const okTime = (x) => /^([01]\d|2[0-3]):[0-5]\d$/.test(x || '');
+
+  if (withTime) {
+    $id('date-pill').insertAdjacentHTML('afterend', `
+      <button type="button" class="date-pill" id="time-pill" title="Pick the time">
+        ${icon('clock')}<span id="time-label">All day</span>${icon('chevron-down', 'dim')}
+      </button>`);
+    $id('custom-pop').querySelector('.pop-row').insertAdjacentHTML('afterend', `
+      <div class="pop-row">
+        <label>From time <input type="time" id="custom-tf"></label>
+        <label>To time <input type="time" id="custom-tt"></label>
+      </div>
+      <div class="pop-note">Empty times = the whole day. <button type="button" class="linklike" id="custom-allday">Whole day</button></div>`);
+  }
 
   const label = () => st.from === st.to
     ? (st.to === isoDay(new Date()) ? `Today · ${fmtDay(new Date())}` : fmtDay(parseDay(st.to)))
     : fmtRange(parseDay(st.from), parseDay(st.to));
+  const timeLabel = () => (!st.tf && !st.tt) ? 'All day' : `${st.tf || '00:00'} – ${st.tt || '23:59'}`;
 
-  function set(range, from, to) {
+  function set(range, from, to, tf = '', tt = '') {
     const today = new Date();
     st.range = range;
     if (range === 'today') { st.from = st.to = isoDay(today); }
     else if (range === 'week') { st.from = isoDay(addDays(today, -6)); st.to = isoDay(today); }
     else if (range === 'month') { st.from = isoDay(addDays(today, -29)); st.to = isoDay(today); }
     else { st.from = from; st.to = to; }
+    st.tf = withTime && okTime(tf) && tf !== '00:00' ? tf : '';
+    st.tt = withTime && okTime(tt) && tt !== '23:59' ? tt : '';
     document.querySelectorAll('#range-seg button').forEach(b =>
-      b.classList.toggle('active', b.dataset.range === (range === 'day' ? '' : range)));
+      b.classList.toggle('active', b.dataset.range === (range === 'day' ? '' : range) && !(range === 'today' && (st.tf || st.tt))));
     const p = new URLSearchParams(location.search);
-    ['from', 'to'].forEach(k => p.delete(k));
+    ['from', 'to', 'tf', 'tt'].forEach(k => p.delete(k));
     p.set('range', st.range);
     if (range === 'custom' || range === 'day') { p.set('from', st.from); p.set('to', st.to); }
+    if (st.tf) p.set('tf', st.tf);
+    if (st.tt) p.set('tt', st.tt);
     history.replaceState(null, '', `?${p}${location.hash}`);   // keep the page tab (#rules …)
     $id('date-label').textContent = label();
     $id('date-input').value = st.to;
+    if (withTime) {
+      $id('time-label').textContent = timeLabel();
+      $id('time-pill').classList.toggle('on', !!(st.tf || st.tt));
+      $id('time-pill').title = (st.tf || st.tt)
+        ? `From ${st.tf || '00:00'}${st.from !== st.to ? ` on ${fmtDay(parseDay(st.from))}` : ''} to ${st.tt || '23:59'}${st.from !== st.to ? ` on ${fmtDay(parseDay(st.to))}` : ''}`
+        : 'Pick the time';
+    }
     onChange(st);
   }
 
+  function openCustom(focusTime) {
+    $id('custom-from').value = st.from;
+    $id('custom-to').value = st.to;
+    if (withTime) { $id('custom-tf').value = st.tf; $id('custom-tt').value = st.tt; }
+    $id('custom-pop').hidden = false;
+    if (focusTime) $id('custom-tf').focus();
+  }
   document.querySelectorAll('#range-seg button').forEach(b => b.addEventListener('click', () => {
-    if (b.dataset.range === 'custom') {
-      $id('custom-from').value = st.from;
-      $id('custom-to').value = st.to;
-      $id('custom-pop').hidden = false;
-      return;
-    }
+    if (b.dataset.range === 'custom') { openCustom(false); return; }
     $id('custom-pop').hidden = true;
     set(b.dataset.range);
   }));
@@ -501,9 +533,17 @@ function initRangeControl(onChange) {
   $id('custom-apply').addEventListener('click', () => {
     const f = $id('custom-from').value, t = $id('custom-to').value;
     if (!f || !t) { toast('Pick both dates'); return; }
+    const [a, b] = f <= t ? [f, t] : [t, f];
+    const tf = withTime ? $id('custom-tf').value : '', tt = withTime ? $id('custom-tt').value : '';
+    if (withTime && a === b && tf && tt && tf > tt) { toast('The From time is after the To time'); return; }
     $id('custom-pop').hidden = true;
-    set('custom', f <= t ? f : t, f <= t ? t : f);
+    if (a === b && a === isoDay(new Date())) set('today', a, b, tf, tt);       // today with a time: stays live
+    else set(a === b ? 'day' : 'custom', a, b, tf, tt);
   });
+  if (withTime) {
+    $id('time-pill').addEventListener('click', () => openCustom(true));
+    $id('custom-allday').addEventListener('click', () => { $id('custom-tf').value = ''; $id('custom-tt').value = ''; });
+  }
   const di = $id('date-input');
   di.max = isoDay(new Date());
   $id('date-pill').addEventListener('click', (e) => {
@@ -519,12 +559,14 @@ function initRangeControl(onChange) {
   const p = new URLSearchParams(location.search);
   const r = p.get('range');
   const okDay = (x) => /^\d{4}-\d{2}-\d{2}$/.test(x || '');
+  const tf0 = p.get('tf') || '', tt0 = p.get('tt') || '';
   if ((r === 'custom' || r === 'day' || !r) && okDay(p.get('from')) && okDay(p.get('to'))) {   // e.g. a report email's link
     const [a, b] = [p.get('from'), p.get('to')].sort();
-    if (a === b && a === isoDay(new Date())) set('today');                         // an alert email opened the same day: live
-    else set(a === b ? 'day' : 'custom', a, b);
+    if (a === b && a === isoDay(new Date())) set('today', a, b, tf0, tt0);        // an alert email opened the same day: live
+    else set(a === b ? 'day' : 'custom', a, b, tf0, tt0);
   }
-  else set(['today', 'week', 'month'].includes(r) ? r : 'today');
+  else if (r === 'today') set('today', '', '', tf0, tt0);
+  else set(['week', 'month'].includes(r) ? r : 'today');
   return st;
 }
 

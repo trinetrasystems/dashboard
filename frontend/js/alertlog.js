@@ -16,6 +16,8 @@
 
   function query() {
     const q = new URLSearchParams({ date_from: S.range.from, date_to: S.range.to });
+    if (S.range.tf) q.set('time_from', S.range.tf);
+    if (S.range.tt) q.set('time_to', S.range.tt);
     if (S.sev) q.set('severity', S.sev);
     if (S.status) q.set('status', S.status);
     if (S.camera) q.set('camera', S.camera);
@@ -103,6 +105,10 @@
     $('snap-title').textContent = a.rule_name;
     $('snap-sub').textContent = `${a.message} · ${a.camera}${a.zone ? ' · ' + a.zone : ''} · ${fmtTs(a.triggered_at)}`;
     $('snap-img').src = `/images/${encodeURIComponent(a.image)}`;
+    const d = new Date(a.triggered_at.endsWith('Z') ? a.triggered_at : a.triggered_at + 'Z');   // Download (7 Dec 2026)
+    const safe = (t) => String(t || '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    $('snap-dl').href = $('snap-img').src;
+    $('snap-dl').download = `alert-${safe(a.camera) || 'camera'}-${isNaN(d) ? a.id : `${isoDay(d)}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`}.jpg`;
     $('snap-modal').hidden = false;
     zoomPicture($('snap-img'));                          // zoom in / out: wheel, pinch, + − buttons
   }
@@ -146,6 +152,6 @@
     }
     window.addEventListener('perimeter-alert', () => loadHistory());   // a new alert reloads the list
     setInterval(() => { if (!document.hidden) loadHistory(); }, 15000);
-    initRangeControl((r) => { S.range = r; alPager.reset(); loadHistory(); });
+    initRangeControl((r) => { S.range = r; alPager.reset(); loadHistory(); }, { time: true });
   }
 })();

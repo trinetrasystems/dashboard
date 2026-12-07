@@ -242,6 +242,11 @@ ul { list-style: none; }
 }
 .pop-row input:focus, .modal input:focus { outline: 2px solid var(--primary-bg); border-color: var(--primary); }
 .pop-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.pop-note { color: var(--text-muted); font-size: 15px; }
+.linklike { border: 0; background: none; padding: 0; color: var(--primary); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; }
+#time-pill.on { border-color: var(--primary); color: var(--primary); }   /* a time is picked (not the whole day) */
+#time-label { white-space: nowrap; }
+.head-controls #time-pill { flex: 0 0 auto; }   /* phone: the date pill shrinks (ellipsis), the times stay whole */
 
 /* ─── KPI ROW ─── */
 .kpi-row {

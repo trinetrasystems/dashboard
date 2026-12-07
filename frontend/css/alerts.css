@@ -30,6 +30,7 @@
 .snap-modal img { width: 100%; border-radius: 10px; background: #000; }
 .snap-modal .zoom-box { display: block; }
 .snap-sub { color: var(--text-muted); font-size: 16.5px; }
+.snap-modal .card-head .snap-dl { margin-left: auto; height: 40px; font-size: 17px; }   /* Download, next to the close button */
 .rules-table td { vertical-align: top; }
 .rule-form { max-width: 760px; max-height: calc(100vh - 32px); overflow-y: auto; }
 .rule-form [hidden] { display: none !important; }

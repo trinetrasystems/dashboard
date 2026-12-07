@@ -1572,6 +1572,34 @@ def _utc_bounds(first_day, days: int = 1) -> tuple:
     return a.isoformat(), b.isoformat()
 
 
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _hhmm(v):
+    """'HH:MM' (a filter's time of day) → datetime.time, '' / None → None; anything else → 400"""
+    if not v:
+        return None
+    if not isinstance(v, str) or not _HHMM_RE.match(v):
+        raise HTTPException(400, "Times are HH:MM")
+    from datetime import time as dtime
+    return dtime(int(v[:2]), int(v[3:]))
+
+
+def _local_at(day, hm, end: int) -> datetime:
+    """the start (end=0) or the end (end=1, exclusive) of a filter on a local day: at the time hm (the end: that minute
+    included) or, without a time, the whole day"""
+    from datetime import time as dtime
+    if hm is None:
+        return datetime.combine(day + timedelta(days=end), dtime.min)
+    return datetime.combine(day, hm) + timedelta(minutes=end)
+
+
+def _utc_at(day, hm, end: int) -> str:
+    """_local_at as the stored UTC ISO text of alerts.triggered_at"""
+    from datetime import timezone
+    return _local_at(day, hm, end).astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+
+
 _SERIES = {"key": None, "at": 0.0, "data": None}       # the 30-day series of the finished days (they do not change)
 
 
@@ -2296,14 +2324,16 @@ def _alert_out(r, archive: Path) -> dict:
 _STATUS_SQL = ("acknowledged=0", "acknowledged=1", "verdict='false_alarm'")   # the status filter's clauses (no arguments)
 
 
-def _alerts_where(date_from, date_to, severity, camera, status, rule_id, q) -> tuple:
-    """the alert list's filters → (where clauses, arguments): the list and its CSV download use the same"""
+def _alerts_where(date_from, date_to, severity, camera, status, rule_id, q, time_from=None, time_to=None) -> tuple:
+    """the alert list's filters → (where clauses, arguments): the list and its CSV download use the same.
+    time_from / time_to (HH:MM, 7 Dec 2026): the start time on the first day, the end time (that minute included) on the last"""
     where, args = [], []
+    tf, tt = _hhmm(time_from), _hhmm(time_to)
     try:                                               # local days → UTC range on the stored text (the index is used)
         if date_from:
-            where.append("triggered_at>=?"); args.append(_utc_bounds(datetime.strptime(date_from, "%Y-%m-%d").date())[0])
+            where.append("triggered_at>=?"); args.append(_utc_at(datetime.strptime(date_from, "%Y-%m-%d").date(), tf, 0))
         if date_to:
-            where.append("triggered_at<?"); args.append(_utc_bounds(datetime.strptime(date_to, "%Y-%m-%d").date())[1])
+            where.append("triggered_at<?"); args.append(_utc_at(datetime.strptime(date_to, "%Y-%m-%d").date(), tt, 1))
     except (ValueError, OverflowError):
         raise HTTPException(400, "Dates are YYYY-MM-DD")
     if severity in alert_rules.SEVERITIES:
@@ -2327,9 +2357,10 @@ def _alerts_where(date_from, date_to, severity, camera, status, rule_id, q) -> t
 
 @app.get("/api/alerts")
 def api_alerts(date_from: Optional[str] = None, date_to: Optional[str] = None, severity: str = "", camera: str = "",
-               status: str = "", rule_id: Optional[int] = None, q: str = "", page: int = 1, size: int = 10):
-    """the alert history, newest first, a page at a time (dates: local days, YYYY-MM-DD) — the Logs & Charts page"""
-    where, args = _alerts_where(date_from, date_to, severity, camera, status, rule_id, q)
+               status: str = "", rule_id: Optional[int] = None, q: str = "", page: int = 1, size: int = 10,
+               time_from: Optional[str] = None, time_to: Optional[str] = None):
+    """the alert history, newest first, a page at a time (dates: local days, YYYY-MM-DD; times HH:MM) — Logs & Charts"""
+    where, args = _alerts_where(date_from, date_to, severity, camera, status, rule_id, q, time_from, time_to)
     w = (" WHERE " + " AND ".join(where)) if where else ""
     size, page = max(1, min(size, 100)), max(1, page)
     conn = db()
@@ -2350,9 +2381,9 @@ def api_alerts(date_from: Optional[str] = None, date_to: Optional[str] = None, s
 
 @app.get("/api/alerts/export")
 def api_alerts_export(date_from: Optional[str] = None, date_to: Optional[str] = None, severity: str = "", camera: str = "",
-                      status: str = "", q: str = ""):
+                      status: str = "", q: str = "", time_from: Optional[str] = None, time_to: Optional[str] = None):
     """(6 Dec 2026) the alert log as CSV (opens in Excel), the same filters as the list; local times"""
-    where, args = _alerts_where(date_from, date_to, severity, camera, status, None, q)
+    where, args = _alerts_where(date_from, date_to, severity, camera, status, None, q, time_from, time_to)
     w = (" WHERE " + " AND ".join(where)) if where else ""
     conn = db()
     try:
@@ -2545,8 +2576,10 @@ _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _vehicle_filter(from_day: Optional[str], to_day: Optional[str], camera: Optional[str], line: Optional[str],
-                    direction: Optional[str]):
-    """the days (local, both included; default today), camera, line, direction → (where, params, from, to)"""
+                    direction: Optional[str], time_from: Optional[str] = None, time_to: Optional[str] = None):
+    """the days (local, both included; default today), camera, line, direction → (where, params, from, to);
+    time_from / time_to (HH:MM, 7 Dec 2026): from that time on the first day to that minute (included) on the last"""
+    tf, tt = _hhmm(time_from), _hhmm(time_to)
     today = datetime.now().date().isoformat()
     a, b = (from_day or today), (to_day or from_day or today)
     if not (_DAY_RE.match(a) and _DAY_RE.match(b)):
@@ -2559,7 +2592,7 @@ def _vehicle_filter(from_day: Optional[str], to_day: Optional[str], camera: Opti
         da, db_ = db_, da
     if (db_ - da).days > 400:
         raise HTTPException(400, "at most 400 days at once")
-    where, params = ["ts >= ?", "ts < ?"], [da.isoformat(), (db_ + timedelta(days=1)).isoformat()]
+    where, params = ["ts >= ?", "ts < ?"], [_local_at(da, tf, 0).isoformat(), _local_at(db_, tt, 1).isoformat()]
     if camera:
         where.append("camera = ?"); params.append(camera[:40])
     if line:
@@ -2583,11 +2616,12 @@ def _counting_lines() -> list:
 
 @app.get("/api/vehicles/summary")
 def api_vehicles_summary(from_day: Optional[str] = None, to_day: Optional[str] = None, camera: Optional[str] = None,
-                         line: Optional[str] = None):
+                         line: Optional[str] = None, time_from: Optional[str] = None, time_to: Optional[str] = None):
     """In / Out per counting line for the days (default today), the totals, and per hour (one day) or per day
     (camera / line: only that camera / that gate)"""
-    where, params, da, db_ = _vehicle_filter(from_day, to_day, camera, line, None)
+    where, params, da, db_ = _vehicle_filter(from_day, to_day, camera, line, None, time_from, time_to)
     one_day = da == db_
+    h0, h1 = (_hhmm(time_from).hour if time_from else 0), (_hhmm(time_to).hour if time_to else 23)
     conn = db()
     try:
         per_line = conn.execute(f"SELECT camera, line, SUM(direction='in') AS n_in, SUM(direction='out') AS n_out "
@@ -2606,7 +2640,7 @@ def api_vehicles_summary(from_day: Optional[str] = None, to_day: Optional[str] =
               if (c, l) not in drawn]                 # a line removed since: its counts still show
     t = {r["k"]: (r["n_in"] or 0, r["n_out"] or 0) for r in per_t}
     if one_day:
-        buckets = [{"label": f"{h:02d}", "in": t.get(f"{h:02d}", (0, 0))[0], "out": t.get(f"{h:02d}", (0, 0))[1]} for h in range(24)]
+        buckets = [{"label": f"{h:02d}", "in": t.get(f"{h:02d}", (0, 0))[0], "out": t.get(f"{h:02d}", (0, 0))[1]} for h in range(h0, max(h0, h1) + 1)]
     else:
         days = [(da + timedelta(days=i)).isoformat() for i in range((db_ - da).days + 1)]
         buckets = [{"label": d, "in": t.get(d, (0, 0))[0], "out": t.get(d, (0, 0))[1]} for d in days]
@@ -2617,9 +2651,10 @@ def api_vehicles_summary(from_day: Optional[str] = None, to_day: Optional[str] =
 
 @app.get("/api/vehicles/events")
 def api_vehicles_events(from_day: Optional[str] = None, to_day: Optional[str] = None, camera: Optional[str] = None,
-                        line: Optional[str] = None, direction: Optional[str] = None, offset: int = 0, limit: int = 20):
+                        line: Optional[str] = None, direction: Optional[str] = None, offset: int = 0, limit: int = 20,
+                        time_from: Optional[str] = None, time_to: Optional[str] = None):
     """the counted crossings, newest first, one page (offset / limit ≤ 200)"""
-    where, params, _, _ = _vehicle_filter(from_day, to_day, camera, line, direction)
+    where, params, _, _ = _vehicle_filter(from_day, to_day, camera, line, direction, time_from, time_to)
     offset, limit = max(0, min(int(offset), 10_000_000)), max(1, min(int(limit), 200))
     conn = db()
     try:
@@ -2641,8 +2676,9 @@ def _csv_cell(v):
 
 @app.get("/api/vehicles/export")
 def api_vehicles_export(from_day: Optional[str] = None, to_day: Optional[str] = None, camera: Optional[str] = None,
-                        line: Optional[str] = None, direction: Optional[str] = None):
-    where, params, da, db_ = _vehicle_filter(from_day, to_day, camera, line, direction)
+                        line: Optional[str] = None, direction: Optional[str] = None, time_from: Optional[str] = None,
+                        time_to: Optional[str] = None):
+    where, params, da, db_ = _vehicle_filter(from_day, to_day, camera, line, direction, time_from, time_to)
     conn = db()
     try:
         rows = conn.execute(f"SELECT ts, camera, line, direction, label, track, conf, filename FROM vehicle_counts "

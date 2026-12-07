@@ -17,10 +17,11 @@ const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const gateKey = (g) => `${g.camera}\u0001${g.line}`;
 const gateOf = (key) => VS.gates.find(g => gateKey(g) === key);
 const multiGate = () => VS.gates.length > 1;
+const timeParams = () => ({ ...(VS.range.tf ? { time_from: VS.range.tf } : {}), ...(VS.range.tt ? { time_to: VS.range.tt } : {}) });
 const spanText = (from, to) => from === to ? (to === today() ? 'today' : fmtDay(parseDay(to))) : fmtRange(parseDay(from), parseDay(to));
 
 function q(extra = {}) {
-  const g = gateOf(VS.gate), p = { from_day: VS.range.from, to_day: VS.range.to, ...extra };
+  const g = gateOf(VS.gate), p = { from_day: VS.range.from, to_day: VS.range.to, ...timeParams(), ...extra };
   if (g) { p.camera = g.camera; p.line = g.line; }
   return new URLSearchParams(p).toString();
 }
@@ -28,7 +29,7 @@ function q(extra = {}) {
 async function loadSummary() {
   const s = await apiGet(`/api/vehicles/summary?${q()}`);
   // gates: every drawn line + any removed line that still has vehicles in this time (summary of all gates, not filtered)
-  const all = VS.gate ? (await apiGet(`/api/vehicles/summary?${new URLSearchParams({ from_day: VS.range.from, to_day: VS.range.to })}`)).lines : s.lines;
+  const all = VS.gate ? (await apiGet(`/api/vehicles/summary?${new URLSearchParams({ from_day: VS.range.from, to_day: VS.range.to, ...timeParams() })}`)).lines : s.lines;
   VS.gates = all.filter(l => l.drawn || l.in || l.out);
   if (VS.gate && !gateOf(VS.gate)) VS.gate = '';
   const span = spanText(s.from, s.to);
@@ -91,7 +92,6 @@ async function loadList() {
   const r = await apiGet(`/api/vehicles/events?${q(extra)}`);
   VS.rows = r.rows;
   vhPager.total(r.total);
-  const many = !oneDay();
   const html = r.rows.length ? r.rows.map(x => {
     const d = new Date(x.ts);
     return `<div class="vh-row ${x.direction === 'in' ? 'in' : 'out'}">
@@ -99,7 +99,7 @@ async function loadList() {
                 : '<div class="vh-photo none">no photo</div>'}
       <div class="vh-row-text">
         ${dirTag(x.direction)}
-        <div class="vh-time">${isNaN(d) ? escapeHtml(x.ts) : hm(d)}${many && !isNaN(d) ? `<span class="vh-day">${fmtDay(d)}</span>` : ''}</div>
+        <div class="vh-time">${isNaN(d) ? escapeHtml(x.ts) : `${hm(d)}:${pad(d.getSeconds())}`}${!isNaN(d) ? `<span class="vh-day">${fmtDay(d)}</span>` : ''}</div>
         ${multiGate() ? `<div class="vh-where">${escapeHtml(x.line)}</div>` : ''}
       </div></div>`;
   }).join('')
@@ -114,6 +114,9 @@ function openSnap(id) {
   $('snap-title').textContent = x.direction === 'in' ? 'Came in' : 'Went out';
   $('snap-sub').textContent = (isNaN(d) ? x.ts : `${fmtDay(d)} · ${hm(d)}:${pad(d.getSeconds())}`) + (multiGate() ? ` · ${x.line}` : '');
   $('snap-img').src = `/images/${encodeURIComponent(x.image)}`;
+  const dl = $('snap-dl');                                      // Download (7 Dec 2026): the photo as a file
+  dl.href = $('snap-img').src;
+  dl.download = `vehicle-${x.direction === 'in' ? 'in' : 'out'}-${isNaN(d) ? x.id : `${isoDay(d)}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`}.jpg`;
   $('snap-modal').hidden = false;
 }
 
@@ -146,6 +149,6 @@ onReady(() => {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('snap-modal').hidden = true; });
   let rz = 0;   // the chart follows the window width (phone turned, window resized)
   window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (VS.buckets) $('vh-chart').innerHTML = barsSVG(VS.buckets, VS.hourly); }, 150); });
-  initRangeControl((st) => { VS.range = { ...st }; refresh(true); });
+  initRangeControl((st) => { VS.range = { ...st }; refresh(true); }, { time: true });
   setInterval(() => { if (hasToday() && !document.hidden) refresh(); }, 10000);   // live while today is shown
 });
