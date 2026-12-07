@@ -262,8 +262,10 @@ class App:
         self.throw_n = collections.Counter()               # camera → throws, dropped frames, frames fed
         self.cam_frame = collections.Counter()
         self.pts_no = [dict() for _ in range(n)]           # camera → {buffer PTS: its camera frame number} (newest 256)
+        self.last_pts, self.cam_no = [None] * n, [0] * n    # camera frame number from the PTS (gaps = skipped frames)
+        self.pts_dt = [collections.deque(maxlen=100) for _ in range(n)]   # recent PTS steps (ns): the frame duration
         self.pts_hit, self.pts_miss = [0] * n, [0] * n     # throw frames numbered by PTS / by count (PTS not found)
-        self.src_prev, self.src_fps = [0] * n, [0.0] * n   # camera frames per second (decoded, before the queue)
+        self.src_fps = [0.0] * n                           # camera frames per second (from its PTS steps)
         self.jb_drops = [0] * n                            # RTSP jitterbuffer "packets dropped" messages
         self.cam_i = {s["name"]: i for i, s in enumerate(self.srcs)}
         self.throw_day = None
@@ -796,7 +798,7 @@ class App:
             log("tracker config not written (NVIDIA default used):", repr(e)); return TRACKER
 
     def make_source(self, i):
-        s = self.srcs[i]; self.gen[i] += 1; self.pts_no[i] = {}
+        s = self.srcs[i]; self.gen[i] += 1; self.pts_no[i] = {}; self.last_pts[i] = None; self.pts_dt[i].clear()
         b = Gst.ElementFactory.make("nvurisrcbin", f"uri{i}_g{self.gen[i]}" if NEWEST_FRAME else f"src{i}_g{self.gen[i]}")
         b.set_property("uri", s["uri"]); setp(b, "drop-frame-interval", 0 if s.get("throw") else self.drop)
         if self.gen[i] == 1:                               # what the decoder really does (logged once per camera)
@@ -825,7 +827,9 @@ class App:
         """NEWEST_FRAME: the camera's video → the leaky queue; the queue's output becomes the bin's pad (→ on_pad)"""
         caps = pad.get_current_caps() or pad.query_caps(None)
         if not caps.get_structure(0).get_name().startswith("video") or b.get_static_pad("src") is not None: return
-        pad.add_probe(Gst.PadProbeType.BUFFER, self.on_src_buffer, i)      # counted BEFORE the queue: every camera frame
+        # NO Python here: this is the decoder's thread. A Python probe waits for the interpreter lock whenever the
+        # pipeline is busy (pictures written as a bus passes) — that held the decoder, the RTSP input threw packets
+        # away (175 times a minute at 14:52, 7 Dec 2026) and pictures broke. Frames are counted after the queue.
         if pad.link(q.get_static_pad("sink")) != Gst.PadLinkReturn.OK:
             log(f"ERROR linking camera {self.cams[i]} to its frame queue"); return
         g = Gst.GhostPad.new("src", q.get_static_pad("src")); g.set_active(True); b.add_pad(g)
@@ -844,7 +848,7 @@ class App:
                 return Gst.PadProbeReturn.DROP
             return Gst.PadProbeReturn.OK
         pad.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM | Gst.PadProbeType.EVENT_FLUSH, ev)
-        if not NEWEST_FRAME: pad.add_probe(Gst.PadProbeType.BUFFER, self.on_src_buffer, i)
+        pad.add_probe(Gst.PadProbeType.BUFFER, self.on_src_buffer, i)
         if self.mux_pads[i] is None:
             held = self.held[i][1].get_name() if self.held[i] else None   # never the input the old source still holds
             k = next(k for k in (i, i + len(self.srcs)) if f"sink_{k}" != held)
@@ -860,8 +864,15 @@ class App:
         if self.stopping: return Gst.PadProbeReturn.DROP
         self.last_buf[i] = time.monotonic(); self.src_frames[i] += 1
         buf = info.get_buffer()
-        if buf is not None and buf.pts != Gst.CLOCK_TIME_NONE:          # its camera frame number, found again after the
-            d = self.pts_no[i]; d[buf.pts] = self.src_frames[i]         # muxer by the PTS (throw frame numbers)
+        if buf is not None and buf.pts != Gst.CLOCK_TIME_NONE:          # its camera frame number from the PTS: frames the
+            lp, step = self.last_pts[i], 1                              # queue skipped are counted (throw frame numbers)
+            if lp is not None and buf.pts > lp:
+                dt = buf.pts - lp; dq = self.pts_dt[i]
+                if dt >= 10_000_000: dq.append(dt)
+                if len(dq) >= 5:
+                    step = max(1, min(100, round(dt / sorted(dq)[len(dq) // 5])))
+            self.last_pts[i] = buf.pts; self.cam_no[i] += step
+            d = self.pts_no[i]; d[buf.pts] = self.cam_no[i]          # found again after the muxer by the PTS
             if len(d) > 256: del d[next(iter(d))]
         return Gst.PadProbeReturn.OK
 
@@ -1423,7 +1434,8 @@ class App:
             elif nsf == sf: self._wd = (pf, nsf, time.monotonic())
             self.fps = {c: round(self.fps_cnt[c] / 5.0, 2) for c in self.cams}; self.fps_cnt.clear()
             for i, c in enumerate(self.cams):                # camera frames / s (decoded) → the throw speed scale
-                self.src_fps[i] = round((self.src_frames[i] - self.src_prev[i]) / 5.0, 2); self.src_prev[i] = self.src_frames[i]
+                dq = self.pts_dt[i]                           # the camera's frame rate, from its PTS steps
+                self.src_fps[i] = round(1e9 / sorted(dq)[len(dq) // 5], 2) if len(dq) >= 5 else self.fps.get(c, 0)
                 det = self.throw_det.get(c)
                 if det is not None and det.ok:
                     by_pts = self.pts_hit[i] >= self.pts_miss[i]
