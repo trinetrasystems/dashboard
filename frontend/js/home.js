@@ -76,9 +76,26 @@ function renderList(d) {                             // today's main alerts, new
   hlPager.total(d.list_total || 0);
 }
 
+let picTimer = 0;
+function autoClosePic() {                                // (7 Dec 2026) kiosk monitor: a picture left open never hides the
+  clearTimeout(picTimer);                                // Live page for long — closed by itself after 60 s
+  picTimer = setTimeout(() => { const o = document.getElementById('modal-overlay'); if (o && o.classList.contains('open')) closeModal(); }, 60000);
+}
+
 function showPic(title, sub, filename) {              // an alert's picture, zoomable (wheel / pinch / + −)
   openModal({ title, sub, filename });
   zoomPicture(document.querySelector('#modal-body .modal-img'));
+  autoClosePic();
+}
+
+function showCamPic(img) {                               // a camera's latest picture, big + zoomable, same popup
+  const n = new Date();
+  openModal({ title: img.dataset.full, sub: `Camera picture · ${fmtDay(n)} · ${pad(n.getHours())}:${pad(n.getMinutes())}:${pad(n.getSeconds())}`, hasImage: false });
+  const big = document.createElement('img');
+  big.className = 'modal-img'; big.alt = img.dataset.full; big.src = img.src;
+  document.getElementById('modal-body').replaceChildren(big);
+  zoomPicture(big);
+  autoClosePic();
 }
 
 function pickKind(kind, scroll) {
@@ -140,7 +157,8 @@ onReady(() => {
   });
   $('home-cams').addEventListener('click', (e) => {
     const i = e.target.closest('[data-full]'); if (!i) return;
-    window.open(i.src, '_blank', 'noopener');
+    showCamPic(i);                                      // (7 Dec 2026) in a popup on this page, never a new tab: the
+                                                        // kiosk monitor has no tab bar / back button (stuck 7 Dec 02:36)
   });
   window.addEventListener('perimeter-alert', () => load(false));       // the alert strip saw a new alert
   load(true);
