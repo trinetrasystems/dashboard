@@ -782,9 +782,18 @@ class App:
         conv = mk("nvvideoconvert", "conv")
         caps = mk("capsfilter", "caps"); caps.set_property("caps", Gst.Caps.from_string("video/x-raw(memory:NVMM), format=RGBA"))
         sink = mk("fakesink", "sink"); sink.set_property("sync", False); sink.set_property("async", False)
-        for e in (pgie, trk, conv, caps, sink): self.pipe.add(e)
-        self.core = {mux, pgie, trk, conv, caps, sink}
-        mux.link(pgie); pgie.link(trk); trk.link(conv); conv.link(caps); caps.link(sink)
+        # (7 Dec 2026, 15:15) NEWEST FRAME at the end too: the Python work per frame (zones, throw copy, pictures) runs
+        # in this queue's own thread. When it is slow for a second (pictures written as a bus passes) whole batches are
+        # skipped HERE; before, they waited inside the muxer / nvinfer still holding the decoders' frame memory, the
+        # decoders stopped, the RTSP input threw data away on BOTH cameras at once (117–139 times a minute, 15:09–15:11)
+        # and the pictures broke (vehicle photos, throws).
+        oq = mk("queue", "newest_out")
+        Gst.util_set_object_arg(oq, "leaky", "downstream")
+        oq.set_property("max-size-buffers", 1 if NEWEST_FRAME else 4); oq.set_property("max-size-bytes", 0); oq.set_property("max-size-time", 0)
+        if not NEWEST_FRAME: Gst.util_set_object_arg(oq, "leaky", "no")
+        for e in (pgie, trk, conv, caps, oq, sink): self.pipe.add(e)
+        self.core = {mux, pgie, trk, conv, caps, oq, sink}
+        mux.link(pgie); pgie.link(trk); trk.link(conv); conv.link(caps); caps.link(oq); oq.link(sink)
         sink.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self.probe, None)
         bus = self.pipe.get_bus(); bus.add_signal_watch(); bus.connect("message", self.on_msg)
 
