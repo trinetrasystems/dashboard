@@ -75,7 +75,11 @@ RETRY_S = int(os.environ.get("PERIMETER_RETRY_S", "60"))
 # RTSP input buffer (ms). nvurisrcbin keeps drop-on-latency ON (its default): late packets are dropped, so the pipeline
 # never falls behind real time. (7 Dec 2026: 1000 ms with drop-on-latency OFF was tried for 7 min — the pipeline could
 # not decode the 2880x1616 road-side camera at every frame in real time and fell 3.5 MIN behind; back to this.)
-RTSP_LATENCY_MS = int(os.environ.get("PERIMETER_RTSP_LATENCY_MS", "300"))
+# (7 Dec 2026, 15:00) 300 → 1000 ms: with NEWEST_FRAME the input never waits for the pipeline, so a bigger buffer cannot
+# fall behind real time any more (the 3.5 min of 16e52f7 came from the pipeline holding the input, drop-on-latency off);
+# with the Jetson's CPU full (load 6 on 6 cores) the RTSP threads ran late and 300 ms still threw data away 30–80 times
+# a minute on both cameras.
+RTSP_LATENCY_MS = int(os.environ.get("PERIMETER_RTSP_LATENCY_MS", "1000"))
 # (7 Dec 2026, the user: gate-camera vehicle pictures blocky / smeared, throws missed) NEWEST FRAME: each camera's decoded
 # pictures go through a small leaky queue (NEWEST_KEEP pictures) before the muxer. When the pipeline is slow for a moment
 # (several pictures written at once as a bus passes) the queue drops WHOLE old pictures and the decoder never waits;
@@ -266,7 +270,7 @@ class App:
         self.pts_dt = [collections.deque(maxlen=100) for _ in range(n)]   # recent PTS steps (ns): the frame duration
         self.pts_hit, self.pts_miss = [0] * n, [0] * n     # throw frames numbered by PTS / by count (PTS not found)
         self.src_fps = [0.0] * n                           # camera frames per second (from its PTS steps)
-        self.jb_drops = [0] * n                            # RTSP jitterbuffer "packets dropped" messages
+        self.jb_drops = [collections.Counter() for _ in range(n)]   # RTSP jitterbuffer "packets dropped" messages by reason
         self.cam_i = {s["name"]: i for i, s in enumerate(self.srcs)}
         self.throw_day = None
         self.near_seen = {}                                # camera → deque of monotonic times a person was near the wall
@@ -1003,7 +1007,10 @@ class App:
             st = msg.get_structure()
             if st is not None and st.get_name() == "drop-msg":          # the RTSP jitterbuffer threw packets away
                 si = self.source_index(msg.src)
-                if si is not None: self.jb_drops[si[0]] += 1
+                if si is not None:
+                    try: why = str(st.get_value("reason"))
+                    except Exception: why = "?"
+                    self.jb_drops[si[0]][why] += 1
 
     # ---- per batch: zones → images
     def probe(self, pad, info, _):
@@ -1507,9 +1514,10 @@ class App:
                     log(f"RTP {self.cams[i]}: {d['num-lost']} packet(s) lost, {d['num-late']} late of {d['num-pushed']} "
                         f"in the last {RTP_STATS_S} s (video may be damaged)")
                 if self.jb_drops[i]:                       # drop-on-latency: never in the stats above (7 Dec 2026)
-                    log(f"RTP {self.cams[i]}: video data thrown away {self.jb_drops[i]} time(s) in the last {RTP_STATS_S} s "
-                        f"(pictures damaged: the input waited too long)")
-                    self.jb_drops[i] = 0
+                    why = ", ".join(f"{k} {v}" for k, v in self.jb_drops[i].most_common())
+                    log(f"RTP {self.cams[i]}: video data thrown away {sum(self.jb_drops[i].values())} time(s) in the last "
+                        f"{RTP_STATS_S} s ({why}; pictures damaged)")
+                    self.jb_drops[i].clear()
                 rep_n = self.__dict__.setdefault("_newest_rep", collections.Counter())
                 if NEWEST_FRAME and rep_n[i] % 30 == 0:    # once at the start, then every 30 min
                     log(f"NEWEST FRAME {self.cams[i]}: camera {self.src_fps[i]} fps, processed {self.fps.get(self.cams[i], 0)} fps"
