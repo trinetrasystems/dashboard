@@ -179,6 +179,54 @@ check("the client's editor cannot remove counting lines", kept["counts"], [H])
 kept = Z.keep_team_regions({"line": [], "regions": [], "counts": [V]}, {"regions": [], "counts": []})
 check("the client's editor cannot add counting lines", kept["counts"], [])
 
+# ── long container truck: cab + container are two boxes (8 Dec 2026) ─────────
+# boxes (x1, y1, x2, y2) as counted at the site 7-8 Dec: a cab is narrow and tall at the picture's bottom, the
+# container behind it is wide / tall; the counting line here is the horizontal "Gate" (In = downwards)
+CAB, BODY = (0.34, 0.43, 0.69, 1.0), (0.07, 0.13, 0.97, 0.99)
+CAR, TANKER, BIKE = (0.16, 0.67, 0.63, 1.0), (0.0, 0.38, 0.95, 1.0), (0.45, 0.58, 0.55, 0.71)
+
+
+def runb(vc, track, t0, box, way="in", n=20, cam="c"):
+    pts = path(0.5, 0.2, 0.5, 0.9, n) if way == "in" else path(0.5, 0.9, 0.5, 0.2, n)
+    return [c for i, p in enumerate(pts) for c in vc.update(cam, track, p, ZONE, t0 + i * 0.1, box=box)]
+
+
+vc = Z.VehicleCounter()
+got = runb(vc, 1, 0, CAB) + runb(vc, 2, 4, BODY)
+check("cab, container 4 s later: one count", got, [("Gate", "in")])
+check("… the container is logged as skipped", "container" in (vc.skipped[-1][4] if vc.skipped else ""), True)
+vc = Z.VehicleCounter()
+check("cab, container 14 s later: one count", runb(vc, 1, 0, CAB) + runb(vc, 2, 14, BODY), [("Gate", "in")])
+vc = Z.VehicleCounter()
+got = runb(vc, 1, 0, CAB, "out") + runb(vc, 2, 5, BODY, "out") + runb(vc, 3, 9, BODY, "out")
+check("cab, container split in two boxes (out): one count", got, [("Gate", "out")])
+vc = Z.VehicleCounter()
+check("cab, then a body 20 s later: two vehicles", runb(vc, 1, 0, CAB) + runb(vc, 2, 20, BODY), [("Gate", "in")] * 2)
+vc = Z.VehicleCounter()
+check("cab in, body out 4 s later: two counts", runb(vc, 1, 0, CAB) + runb(vc, 2, 4, BODY, "out"),
+      [("Gate", "in"), ("Gate", "out")])
+vc = Z.VehicleCounter()
+check("car, then a container 5 s later: two counts", runb(vc, 1, 0, CAR) + runb(vc, 2, 5, BODY), [("Gate", "in")] * 2)
+vc = Z.VehicleCounter()
+check("tanker, tanker 10 s later: two counts", runb(vc, 1, 0, TANKER) + runb(vc, 2, 10, TANKER), [("Gate", "in")] * 2)
+vc = Z.VehicleCounter()
+check("bus convoy (wide boxes) 8 s apart: two counts", runb(vc, 1, 0, TANKER) + runb(vc, 2, 8, BODY), [("Gate", "in")] * 2)
+vc = Z.VehicleCounter()
+check("cab, bike 5 s later: two counts", runb(vc, 1, 0, CAB) + runb(vc, 2, 5, BIKE), [("Gate", "in")] * 2)
+vc = Z.VehicleCounter()                                   # site 8 Dec 17:23: white car out, dark SUV 9 s later
+check("car, low wide SUV 9 s later: two counts", runb(vc, 1, 0, (0.45, 0.63, 0.81, 0.99), way="out") +
+      runb(vc, 2, 9, (0.41, 0.75, 0.95, 1.0), way="out"), [("Gate", "out")] * 2)
+vc = Z.VehicleCounter()
+check("container alone (its cab not counted): counted", runb(vc, 2, 0, BODY), [("Gate", "in")])
+vc = Z.VehicleCounter()
+check("cab, container on ANOTHER camera: not this rule", runb(vc, 1, 0, CAB, cam="a") + runb(vc, 2, 4, BODY, cam="b"),
+      [("Gate", "in")])                                   # (site_s: the other camera's same vehicle — as before)
+vc = Z.VehicleCounter(site_s=0)
+check("… cameras counted apart: two", runb(vc, 1, 0, CAB, cam="a") + runb(vc, 2, 4, BODY, cam="b"), [("Gate", "in")] * 2)
+vc = Z.VehicleCounter()
+check("no boxes given: as before (two)", run(path(0.5, 0.2, 0.5, 0.9, 20), vc=vc, track=1)[0] +
+      run(path(0.5, 0.2, 0.5, 0.9, 20), vc=vc, track=2, t0=4)[0], [("Gate", "in")] * 2)
+
 # ── vehicles are never perimeter objects ─────────────────────────────────────
 PZ = Z.clean({"line": [[0, 0.5], [1, 0.5]], "outside": [0.5, 0.2],
               "regions": [{"name": "Outside", "kind": "near", "points": [[0, 0.2], [1, 0.2], [1, 0.45], [0, 0.45]]},

@@ -1095,7 +1095,9 @@ class App:
                 self.saw_near(cam, time.monotonic(), b,
                               Z.near_wall(((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone))
             if Z.is_vehicle(lab) and zone.get("counts"):
-                for name, way in self.counter.update(cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone, time.monotonic()):
+                for name, way in self.counter.update(cam, tid, ((b[0] + b[2] / 2) / MUX_W, (b[1] + b[3]) / MUX_H), zone,
+                                                     time.monotonic(), box=(b[0] / MUX_W, b[1] / MUX_H,
+                                                                            (b[0] + b[2]) / MUX_W, (b[1] + b[3]) / MUX_H)):
                     counted.append((name, way, lab, tid, b, float(o.confidence)))
             boxes.append((b, c, lab, o.confidence))
             if d:

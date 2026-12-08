@@ -622,14 +622,27 @@ the line and backing off is no crossing). When the confirmed side changes, the p
     - a count the same way on ANOTHER camera less than `site_s` ago that no other count was matched to yet (the road
       camera's line and the gate camera's lines are passed seconds apart: 3–8 s on 5–6 Dec). One-to-one, so two
       vehicles in a row still count two. site_s = 0: cameras counted apart.
+    - (8 Dec 2026, the user: "fix it") the CONTAINER / TRAILER of a long truck: the detector boxes the cab and the
+      container apart, so a container truck counted twice — the cab, then the container 1–9 s later (19 of 678 gate
+      counts 6–8 Dec, all eye-checked). A crossing whose box is a truck BODY (reaches the picture's bottom, tall:
+      y2 - y1 >= body_h, and wide or high: x2 - x1 >= body_w or y1 <= body_top) less than `trailer_s` after the LAST
+      count the same way on this camera, when that count's box was a CAB (narrow and tall at the picture's bottom:
+      x2 - x1 <= cab_w, y2 - y1 >= cab_h, y2 >= cab_bottom), is that truck's container: not counted. Replayed on all
+      647 gate counts 6–8 Dec with their boxes (21 eye-checked doubles): 19 dropped, no real vehicle dropped; missed:
+      a cab 34 s before its container, and one container boxed twice 8 s apart without a cab. body_h keeps a low
+      wide car (an SUV 9 s after a white car, 8 Dec 17:24) counted. Without a box (box=None) this check is off.
     The first count wins (its picture is the one written); the others are kept in `skipped` for the log."""
 
     def __init__(self, need: int = 3, dead: float = 0.012, margin: float = 0.03, forget_s: float = 10.0,
                  relink_s: float = 1.5, relink_r: float = 0.06, track_s: float = 30.0, dup_s: float = 3.0,
-                 dup_r: float = 0.10, site_s: float = 15.0):
+                 dup_r: float = 0.10, site_s: float = 15.0, trailer_s: float = 15.0, cab_w: float = 0.40,
+                 cab_h: float = 0.35, cab_bottom: float = 0.97, body_bottom: float = 0.95, body_w: float = 0.50,
+                 body_top: float = 0.30, body_h: float = 0.55):
         self.need, self.dead, self.margin, self.forget_s = need, dead, margin, forget_s
         self.relink_s, self.relink_r = relink_s, relink_r
         self.track_s, self.dup_s, self.dup_r, self.site_s = track_s, dup_s, dup_r, site_s
+        self.trailer_s, self.cab_w, self.cab_h, self.cab_bottom = trailer_s, cab_w, cab_h, cab_bottom
+        self.body_bottom, self.body_w, self.body_top, self.body_h = body_bottom, body_w, body_top, body_h
         self.t = {}                     # (camera, line name, track) → state dict
         self.root = {}                  # (camera, track) → the track it was relinked from (first id of the vehicle)
         self.done = []                  # counts made: {cam, track, way, foot, t, matched}
@@ -659,9 +672,16 @@ the line and backing off is no crossing). When the confirmed side changes, the p
                 del self.root[k]
         return st
 
-    def _same_vehicle(self, cam, track, way, foot, now):
+    def _cab(self, b) -> bool:
+        return b is not None and b[3] >= self.cab_bottom and b[3] - b[1] >= self.cab_h and b[2] - b[0] <= self.cab_w
+
+    def _body(self, b) -> bool:
+        return b is not None and b[3] >= self.body_bottom and b[3] - b[1] >= self.body_h and \
+               (b[2] - b[0] >= self.body_w or b[1] <= self.body_top)
+
+    def _same_vehicle(self, cam, track, way, foot, now, box=None):
         """why this crossing is a vehicle counted already, or None (→ counted, remembered)"""
-        keep = max(self.track_s, self.dup_s, self.site_s)
+        keep = max(self.track_s, self.dup_s, self.site_s, self.trailer_s)
         self.done = [d for d in self.done if now - d["t"] <= keep]
         root = self.root.get((cam, track), track)
         for d in self.done:
@@ -671,16 +691,22 @@ the line and backing off is no crossing). When the confirmed side changes, the p
             if d["cam"] == cam and d["way"] == way and now - d["t"] <= self.dup_s and \
                     (((d["foot"][0] - foot[0]) * ASPECT) ** 2 + (d["foot"][1] - foot[1]) ** 2) ** 0.5 <= self.dup_r:
                 return f"same vehicle as track {d['track']} (same spot, {now - d['t']:.1f} s ago)"
+        if self._body(box):                           # a truck body right after a cab: that truck's container
+            last = next((d for d in reversed(self.done) if d["cam"] == cam and d["way"] == way), None)
+            if last is not None and now - last["t"] <= self.trailer_s and self._cab(last.get("box")):
+                return f"container / trailer of the truck counted as track {last['track']} ({now - last['t']:.0f} s ago)"
         if self.site_s > 0:
             for d in self.done:                       # oldest first
                 if d["cam"] != cam and d["way"] == way and not d["matched"] and now - d["t"] <= self.site_s:
                     d["matched"] = True
                     return f"same vehicle as {d['cam']} track {d['track']} ({way} {now - d['t']:.0f} s ago)"
-        self.done.append({"cam": cam, "track": root, "way": way, "foot": foot, "t": now, "matched": False})
+        self.done.append({"cam": cam, "track": root, "way": way, "foot": foot, "t": now, "matched": False,
+                          "box": tuple(box) if box is not None else None})
         return None
 
-    def update(self, cam: str, track, foot, zone, now: float) -> list:
-        """foot = (x, y) fractions of the frame → [(line name, "in" | "out"), …] completed on this observation"""
+    def update(self, cam: str, track, foot, zone, now: float, box=None) -> list:
+        """foot = (x, y) fractions of the frame, box = (x1, y1, x2, y2) fractions or None → [(line name, "in" | "out"),
+        …] completed on this observation"""
         lines = count_lines(zone)
         if track is None or not lines:
             return []
@@ -723,7 +749,7 @@ the line and backing off is no crossing). When the confirmed side changes, the p
             way = "in" if s == self._side(_pt(c["in"]), line) else "out"
             if through and way not in st["done"]:
                 st["done"].add(way)
-                why = self._same_vehicle(cam, track, way, foot, now)
+                why = self._same_vehicle(cam, track, way, foot, now, box)
                 if why:
                     self.skipped.append((cam, name, way, track, why))
                     del self.skipped[:-200]
