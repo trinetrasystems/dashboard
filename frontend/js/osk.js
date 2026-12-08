@@ -16,10 +16,11 @@
   } catch { return; }
   document.documentElement.classList.add('kiosk');
 
-  // (7 Dec 2026, the user) the kiosk monitor goes back to the Live page after 3 minutes nobody touched it — someone
-  // tapped Vehicles / Alerts / Users and walked away. Never from the sign-in page.
+  // (7 Dec 2026, the user) the kiosk monitor goes back to the Live page when nobody touched it for a while — someone
+  // tapped Vehicles / Alerts / Users and walked away. While someone uses it (any tap, move, scroll, key) it stays where
+  // it is. (9 Dec 2026, the user: "10-15 minutes" idle, was 3.) Never from the sign-in page.
   (() => {
-    const IDLE_MS = 3 * 60 * 1000;
+    const IDLE_MS = 10 * 60 * 1000;
     const page = location.pathname.replace(/^.*\//, '') || 'index.html';
     if (page === 'index.html' || page === 'login.html') return;
     let last = Date.now();
