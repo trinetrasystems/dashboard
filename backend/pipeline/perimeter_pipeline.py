@@ -1259,7 +1259,7 @@ class App:
             try:
                 self.write_parked(cam, zone, clean, it, wall)
             except Exception as e:                     # not written: tried again at the next look
-                it["reported"] = False
+                self.vparked.unreport(cam, it)
                 log(f"PARKED {cam}: picture not written: {e!r}")
 
     def write_parked(self, cam, zone, clean, it, wall: datetime):

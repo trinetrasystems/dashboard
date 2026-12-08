@@ -142,13 +142,22 @@ class ParkedVehicles:
     seen in at least min_share of the looks (a detector flicker on a bush or a shadow is no parked vehicle).
     The list is kept in a file (path) across pipeline restarts: the nightly restart neither reports the same car again
     nor starts its time again. update() every 2 s with the camera's vehicle boxes (no-detection regions left out);
-    times are wall-clock seconds (time.time())."""
+    times are wall-clock seconds (time.time()).
+
+    ONE ALERT PER SPOT (8 Dec 2026, the user): a far or half-hidden vehicle is detected in only 30-70 % of the looks; when
+    it is missed for forget_s it comes back as a NEW vehicle and alerted again 10 min later (7-8 Dec: 70 alerts from 27
+    spots, 43 repeats). So every alerted spot is remembered: a vehicle due at a spot that overlaps it (IoU >= spot_iou)
+    is not alerted again until that spot has had NO vehicle for spot_quiet_s (5 min). Any vehicle box on the spot keeps
+    it busy. Kept in the same file across restarts."""
 
     def __init__(self, path=None, after_s: float = 600, iou: float = 0.5, forget_s: float = 180,
-                 min_share: float = 0.3, keep_s: float = 900, log=print):
+                 min_share: float = 0.3, keep_s: float = 900, spot_iou: float = 0.3, spot_quiet_s: float = 300,
+                 log=print):
         self.path, self.after_s, self.iou, self.forget_s = path, after_s, iou, forget_s
         self.min_share, self.keep_s, self.log = min_share, keep_s, log
+        self.spot_iou, self.spot_quiet_s = spot_iou, spot_quiet_s
         self.items = {}                                # camera → [{id, box, label, conf, first, last, hits, looks, reported}]
+        self.spots = {}                                # camera → [{box, id, alerted, last}] spots alerted, busy till quiet
         self.n, self.saved_at = 0, 0.0
         self.load()
 
@@ -167,6 +176,11 @@ class ParkedVehicles:
                         if isinstance(it, dict) and now - float(it.get("last", 0)) <= self.keep_s]
                 if keep:
                     self.items[cam] = keep
+            for cam, sp in (d.get("spots") or {}).items():   # the time a restart took counts as busy (never as empty)
+                keep = [dict(x, box=tuple(x["box"]), last=now) for x in sp
+                        if isinstance(x, dict) and now - float(x.get("last", 0)) <= self.keep_s]
+                if keep:
+                    self.spots[cam] = keep
             self.n = int(d.get("n") or 0)
             if self.items:
                 self.log(f"PARKED: {sum(len(v) for v in self.items.values())} standing vehicle(s) from before the restart kept")
@@ -184,7 +198,8 @@ class ParkedVehicles:
             tmp = self.path + ".part"
             with open(tmp, "w") as f:
                 json.dump({"saved": now, "n": self.n, "items": {c: [dict(it, box=list(it["box"])) for it in its]
-                                                                for c, its in self.items.items() if its}}, f)
+                                                                for c, its in self.items.items() if its},
+                           "spots": {c: [dict(x, box=list(x["box"])) for x in sp] for c, sp in self.spots.items() if sp}}, f)
             os.replace(tmp, self.path)
         except OSError as e:
             self.log(f"PARKED: list not saved: {e!r}")
@@ -214,17 +229,35 @@ class ParkedVehicles:
                             "label": d[1], "conf": round(float(d[2]), 3), "first": now, "last": now, "hits": 1,
                             "looks": 1, "reported": False})
         its[:] = [it for it in its if now - it["last"] <= self.forget_s][-200:]
+        spots = self.spots.setdefault(cam, [])
+        spots[:] = [sp for sp in spots if now - sp["last"] < self.spot_quiet_s][-200:]   # empty 5 min: free again
+        for sp in spots:                               # a vehicle on an alerted spot keeps it busy
+            if any(self._iou(sp["box"], d[0]) >= self.spot_iou for d in dets):
+                sp["last"] = now
         due = []
         for it in its:
             if not it["reported"] and it["last"] == now and now - it["first"] >= self.after_s \
                     and it["hits"] >= self.min_share * it["looks"]:
                 it["reported"] = True
+                box = tuple(it.get("seen") or it["box"])
+                sp = max(spots, key=lambda x: self._iou(x["box"], box), default=None)
+                if sp is not None and self._iou(sp["box"], box) >= self.spot_iou:
+                    self.log(f"PARKED {cam}: vehicle (#{it['id']}) not alerted: same spot as #{sp['id']} alerted at "
+                             f"{time.strftime('%H:%M:%S', time.localtime(sp['alerted']))} (not empty for "
+                             f"{self.spot_quiet_s / 60:.0f} min since)")
+                    continue
+                spots.append({"box": box, "id": it["id"], "alerted": now, "last": now})
                 due.append(it)
         if due:
             self.save(now, force=True)
         else:
             self.save(now)
         return due
+
+    def unreport(self, cam, it):
+        """the picture of a due vehicle could not be written: due again at the next look, its spot not alerted"""
+        it["reported"] = False
+        self.spots[cam] = [sp for sp in self.spots.get(cam, []) if sp["id"] != it["id"]]
 
 
 class Sampler:
